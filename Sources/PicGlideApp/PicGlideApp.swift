@@ -25,7 +25,7 @@ enum PicGlideApp {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     let model = ViewerModel()
     private(set) var window: PicGlideWindow!
-    private var shortcuts: CaptureShortcuts?
+    private(set) var shortcuts: CaptureShortcuts?
     private var capture: CaptureSession?
     private var launchedAtLogin = false
 

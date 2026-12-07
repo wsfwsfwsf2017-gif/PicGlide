@@ -131,6 +131,7 @@ final class CaptureSession {
     }
 
     func cancel() {
+        delegate.shortcuts?.disableScrollEscape()
         active = false; automatic = false
         work?.cancel(); work = nil
         if let keys { NSEvent.removeMonitor(keys); self.keys = nil }
@@ -218,6 +219,9 @@ final class CaptureSession {
         p.contentView = NSHostingView(rootView: ScrollControls(session: self, previewHeight: previewHeight))
         controls = p; p.orderFrontRegardless()
         if first.height >= ScrollStitcher.pixelLimit / first.width { finishScroll(copyImmediately: false); return }
+        if let shortcuts = delegate.shortcuts, !shortcuts.enableScrollEscape(for: self) {
+            message = "Esc 不可用，点 × 可取消"
+        }
         let ids = Set([p.windowNumber, outline.windowNumber, panel?.windowNumber ?? -1])
         work = Task { [self] in
             do {
@@ -295,6 +299,7 @@ final class CaptureSession {
             // Render only the first viewport with its original coordinate origin.
             // This also clips strokes that crossed the selection edge.
             output = try Self.annotatedFirstScreen(raw, rect: rect, operations: model.history.operations)
+            delegate.shortcuts?.disableScrollEscape()
             finished = true; work?.cancel(); self.stitcher = nil
             scrollOutline?.orderOut(nil); scrollOutline = nil
             if copyImmediately {
@@ -381,7 +386,7 @@ private struct ScrollControls: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button(action: session.cancel) {
                         Image(systemName: "xmark").frame(width: 24, height: 24)
-                    }.buttonStyle(ClickableButtonStyle(help: "取消")).accessibilityLabel("取消")
+                    }.buttonStyle(ClickableButtonStyle(help: "取消（Esc）")).accessibilityLabel("取消")
                 }
                 if session.finished {
                     HStack {

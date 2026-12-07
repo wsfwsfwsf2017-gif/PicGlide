@@ -8,6 +8,8 @@ final class CaptureShortcuts: NSObject, NSMenuDelegate {
     private let loginItem = NSMenuItem()
     private var registrations: [EventHotKeyRef] = []
     private var handler: EventHandlerRef?
+    private var escapeRegistration: EventHotKeyRef?
+    private weak var scrollingSession: CaptureSession?
     private unowned let delegate: AppDelegate
     private let service = SMAppService.mainApp
     private let attemptedKey = "didConfigureLoginItem"
@@ -49,7 +51,12 @@ final class CaptureShortcuts: NSObject, NSMenuDelegate {
                                            nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
             guard status == noErr, id.signature == 0x50474C44 else { return OSStatus(eventNotHandledErr) }
             MainActor.assumeIsolated {
-                Unmanaged<CaptureShortcuts>.fromOpaque(context).takeUnretainedValue().delegate.startCapture(scrolling: id.id == 2)
+                let shortcuts = Unmanaged<CaptureShortcuts>.fromOpaque(context).takeUnretainedValue()
+                switch id.id {
+                case 1, 2: shortcuts.delegate.startCapture(scrolling: id.id == 2)
+                case 3: shortcuts.scrollingSession?.cancel()
+                default: break
+                }
             }
             return noErr
         }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
@@ -98,7 +105,21 @@ final class CaptureShortcuts: NSObject, NSMenuDelegate {
         } catch { delegate.model.showError(error) }
     }
 
+    func enableScrollEscape(for session: CaptureSession) -> Bool {
+        guard handler != nil, escapeRegistration == nil,
+              RegisterEventHotKey(UInt32(kVK_Escape), 0, EventHotKeyID(signature: 0x50474C44, id: 3),
+                                  GetApplicationEventTarget(), 0, &escapeRegistration) == noErr else { return false }
+        scrollingSession = session
+        return true
+    }
+
+    func disableScrollEscape() {
+        scrollingSession = nil
+        if let escapeRegistration { UnregisterEventHotKey(escapeRegistration); self.escapeRegistration = nil }
+    }
+
     func stop() {
+        disableScrollEscape()
         registrations.forEach { UnregisterEventHotKey($0) }; registrations.removeAll()
         if let handler { RemoveEventHandler(handler); self.handler = nil }
         NSStatusBar.system.removeStatusItem(item)
