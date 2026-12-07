@@ -192,8 +192,9 @@ final class CaptureSession {
         message = "在选区内向下滚动"
         let frame = screen.screen.frame
         let width = min(224, frame.width)
-        let previewHeight = min(150, ceil(width * rect.height / rect.width))
-        let size = CGSize(width: width, height: previewHeight + ScrollControls.footerHeight)
+        let inset = ScrollControls.previewInset
+        let previewHeight = min(150, ceil((width - 2 * inset) * rect.height / rect.width))
+        let size = CGSize(width: width, height: previewHeight + 2 * inset + ScrollControls.footerHeight)
         let right = frame.minX + local.maxX + 8
         let left = frame.minX + local.minX - size.width - 8
         let x = right + size.width <= frame.maxX ? right : max(frame.minX, left)
@@ -325,24 +326,34 @@ final class CaptureSession {
 
 private struct ScrollControls: View {
     let session: CaptureSession
+    static let previewInset: CGFloat = 4
     static let footerHeight: CGFloat = 68
     let previewHeight: CGFloat
     var body: some View {
         VStack(spacing: 0) {
             if let thumbnail = session.thumbnail {
-                if session.finished {
-                    Image(nsImage: thumbnail).resizable().scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    GeometryReader { proxy in
-                        Image(nsImage: thumbnail).resizable().interpolation(.high)
-                            .aspectRatio(contentMode: .fill)
-                            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
-                            .clipped()
+                Group {
+                    if session.finished {
+                        Image(nsImage: thumbnail).resizable().scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        GeometryReader { proxy in
+                            Image(nsImage: thumbnail).resizable().interpolation(.high)
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
+                                .clipped()
+                        }
+                        .frame(height: previewHeight)
+                        .accessibilityLabel("滚动预览")
                     }
-                    .frame(height: previewHeight)
-                    .accessibilityLabel("滚动预览")
                 }
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 5)
+                        .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+                .padding(Self.previewInset)
             }
             VStack(spacing: 4) {
                 HStack(spacing: 4) {
