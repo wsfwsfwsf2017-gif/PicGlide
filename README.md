@@ -77,6 +77,8 @@ picglide_bin='/Applications/PicGlide.app/Contents/MacOS/PicGlide'
 ./scripts/build-app.sh
 ```
 
+本机长期使用截图功能时，在登录钥匙串中保留同一把代码签名私钥，将对应证书的 40 位 SHA-1 指纹单独一行写入 `~/Library/Application Support/PicGlide/signing-identity`。从临时签名切换后需要重新授权一次，此后本机构建沿用该身份。可用 `security find-identity -v -p codesigning` 查看可用指纹。公开安装包使用独立的打包流程。
+
 构建产物位于 `build/PicGlide.app`。运行测试使用 `./scripts/test.sh`，制作 DMG 和 ZIP 使用 `./scripts/package-release.sh`。
 
 ## 许可证

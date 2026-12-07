@@ -14,7 +14,7 @@ if [[ ! "$task_build" =~ ^[1-9][0-9]*$ ]]; then
     printf '%s\n' "构建号必须为正整数" >&2
     exit 1
 fi
-./scripts/build-app.sh
+./scripts/build-app.sh --distribution
 task_staging="$(mktemp -d "$task_root/build/.release.XXXXXX")"
 task_mounted=0
 cleanup() {

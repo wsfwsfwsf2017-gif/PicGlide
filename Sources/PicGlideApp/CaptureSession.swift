@@ -33,6 +33,7 @@ final class CaptureSession {
     private let clipboard: NSPasteboard
     private var panel: NSPanel?
     private var controls: NSPanel?
+    private var scrollOutline: NSPanel?
     private var keys: Any?
     private var work: Task<Void, Never>?
     private var stitcher: ScrollStitcher?
@@ -133,6 +134,7 @@ final class CaptureSession {
         active = false; automatic = false
         work?.cancel(); work = nil
         if let keys { NSEvent.removeMonitor(keys); self.keys = nil }
+        scrollOutline?.orderOut(nil); scrollOutline = nil
         controls?.orderOut(nil); controls?.contentView = nil; controls = nil
         panel?.orderOut(nil); panel?.contentView = nil; panel = nil
         model.canvas?.cancelPendingMosaics()
@@ -191,6 +193,19 @@ final class CaptureSession {
         panel?.orderOut(nil)
         message = "在选区内向下滚动"
         let frame = screen.screen.frame
+        let outlineFrame = CGRect(x: frame.minX + local.minX, y: frame.maxY - local.maxY,
+                                  width: local.width, height: local.height)
+        let outline = makePanel(outlineFrame)
+        outline.setFrame(outlineFrame, display: false)
+        outline.ignoresMouseEvents = true
+        outline.hasShadow = false
+        let border = NSView(frame: CGRect(origin: .zero, size: local.size))
+        border.wantsLayer = true
+        border.layer?.borderWidth = 2
+        border.layer?.borderColor = NSColor.systemBlue.cgColor
+        outline.contentView = border
+        scrollOutline = outline; outline.orderFrontRegardless()
+
         let width = min(224, frame.width)
         let inset = ScrollControls.previewInset
         let previewHeight = min(150, ceil((width - 2 * inset) * rect.height / rect.width))
@@ -203,7 +218,7 @@ final class CaptureSession {
         p.contentView = NSHostingView(rootView: ScrollControls(session: self, previewHeight: previewHeight))
         controls = p; p.orderFrontRegardless()
         if first.height >= ScrollStitcher.pixelLimit / first.width { finishScroll(copyImmediately: false); return }
-        let ids = Set([p.windowNumber, panel?.windowNumber ?? -1])
+        let ids = Set([p.windowNumber, outline.windowNumber, panel?.windowNumber ?? -1])
         work = Task { [self] in
             do {
                 try Task.checkCancellation()
@@ -218,7 +233,11 @@ final class CaptureSession {
                     try receive(frame)
                     guard !finished else { return }
                     if automatic {
-                        guard let target, NSWindow.windowNumber(at: hitPoint, belowWindowWithWindowNumber: 0) == Int(target.windowID),
+                        var hit = NSWindow.windowNumber(at: hitPoint, belowWindowWithWindowNumber: 0)
+                        if hit == outline.windowNumber {
+                            hit = NSWindow.windowNumber(at: hitPoint, belowWindowWithWindowNumber: hit)
+                        }
+                        guard let target, hit == Int(target.windowID),
                               let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
                             wheelCount: 1, wheel1: -Int32(max(1, min(120, local.height/5))), wheel2: 0, wheel3: 0)
                         else { automatic = false; message = "请手动滚动"; continue }
@@ -277,6 +296,7 @@ final class CaptureSession {
             // This also clips strokes that crossed the selection edge.
             output = try Self.annotatedFirstScreen(raw, rect: rect, operations: model.history.operations)
             finished = true; work?.cancel(); self.stitcher = nil
+            scrollOutline?.orderOut(nil); scrollOutline = nil
             if copyImmediately {
                 copyResult()
                 if !active { return }

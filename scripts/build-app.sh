@@ -2,6 +2,29 @@
 set -euo pipefail
 task_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$task_root"
+# Keep local updates on the same identity. Public packages are built independently.
+task_signing=(-)
+task_pin="$HOME/Library/Application Support/PicGlide/signing-identity"
+case "${1:-}" in
+    --distribution) ;;
+    "")
+        if [[ -e "$task_pin" || -L "$task_pin" ]]; then
+            task_fingerprint="$(cat "$task_pin")"
+            if [[ ! "$task_fingerprint" =~ ^[[:xdigit:]]{40}$ ]]; then
+                echo "本机签名证书指纹无效：$task_pin" >&2
+                exit 1
+            fi
+            task_requirement="identifier \"local.picglide.app\" and certificate leaf = H\"$task_fingerprint\""
+            task_signing=("$task_fingerprint" --requirements "=designated => $task_requirement")
+        fi
+        if codesign -dvv /Applications/PicGlide.app 2>&1 | grep '^Authority=' >/dev/null; then
+            if [[ "${task_signing[0]}" == "-" ]] || ! codesign --verify -R "=$task_requirement" /Applications/PicGlide.app; then
+                echo "本机签名配置与已安装应用不一致，请检查证书指纹。" >&2
+                exit 1
+            fi
+        fi ;;
+    *) echo "用法：$0 [--distribution]" >&2; exit 2 ;;
+esac
 swift build -c release --arch arm64 --product PicGlide
 task_bin="$(swift build -c release --arch arm64 --show-bin-path)"
 mkdir -p "$task_root/build"
@@ -22,7 +45,7 @@ if [ -f .build/checkouts/libwebp-Xcode/libwebp/COPYING ]; then
     install -m 644 .build/checkouts/libwebp-Xcode/libwebp/COPYING "$task_app/Contents/Resources/libwebp-COPYING.txt"
 fi
 plutil -lint "$task_app/Contents/Info.plist"
-codesign --force --sign - "$task_app"
+codesign --force --sign "${task_signing[@]}" "$task_app"
 codesign --verify --strict "$task_app"
 if [ -e "$task_output" ]; then
     mv "$task_output" "$task_staging/previous.app"
