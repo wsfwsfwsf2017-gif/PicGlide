@@ -1,5 +1,6 @@
 import AppKit
-import ScreenCaptureKit
+// Older SDKs lack concurrency annotations for the shareable-content snapshot.
+@preconcurrency import ScreenCaptureKit
 import ApplicationServices
 import PicGlideCore
 
