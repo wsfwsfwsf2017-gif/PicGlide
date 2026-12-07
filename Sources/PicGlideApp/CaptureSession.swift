@@ -7,6 +7,21 @@ import UniformTypeIdentifiers
 private final class CapturePanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    private let tips = WindowTooltips()
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .mouseMoved, .mouseEntered, .cursorUpdate:
+            tips.update(in: self, at: event.locationInWindow)
+        case .mouseExited, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel, .keyDown:
+            tips.hide()
+        default: break
+        }
+        super.sendEvent(event)
+    }
+
+    override func resignKey() { tips.hide(); super.resignKey() }
+    override func orderOut(_ sender: Any?) { tips.hide(); super.orderOut(sender) }
 }
 
 @MainActor @Observable
@@ -171,20 +186,22 @@ final class CaptureSession {
         }
         do {
             stitcher = try ScrollStitcher(first: first)
-            try refreshThumbnail()
+            refreshThumbnail(first)
         } catch { model.showError(error); return }
         panel?.orderOut(nil)
         message = "在选区内向下滚动"
         let frame = screen.screen.frame
-        let size = CGSize(width: min(244, frame.width), height: min(276, frame.height))
+        let width = min(224, frame.width)
+        let previewHeight = min(150, ceil(width * rect.height / rect.width))
+        let size = CGSize(width: width, height: previewHeight + ScrollControls.footerHeight)
         let right = frame.minX + local.maxX + 8
         let left = frame.minX + local.minX - size.width - 8
         let x = right + size.width <= frame.maxX ? right : max(frame.minX, left)
         let y = min(frame.maxY-size.height, max(frame.minY, frame.maxY-local.minY-size.height))
         let p = makePanel(CGRect(origin: CGPoint(x: x, y: y), size: size))
-        p.contentView = NSHostingView(rootView: ScrollControls(session: self))
+        p.contentView = NSHostingView(rootView: ScrollControls(session: self, previewHeight: previewHeight))
         controls = p; p.orderFrontRegardless()
-        if first.height >= ScrollStitcher.pixelLimit / first.width { finishScroll(); return }
+        if first.height >= ScrollStitcher.pixelLimit / first.width { finishScroll(copyImmediately: false); return }
         let ids = Set([p.windowNumber, panel?.windowNumber ?? -1])
         work = Task { [self] in
             do {
@@ -223,14 +240,14 @@ final class CaptureSession {
         switch step {
         case .appended:
             unchanged = 0; message = "已拼接 \(stitcher?.height ?? 0) px"
-            try refreshThumbnail()
-        case .limit: finishScroll(); return
+            refreshThumbnail(frame)
+        case .limit: finishScroll(copyImmediately: false); return
         case .mismatch:
             automatic = false; unchanged = 0; message = "请稍微向上回滚，重新对齐"
         case .duplicate:
             if automatic {
                 unchanged += 1
-                if unchanged >= 5 { automatic = false; message = "已停止滚动，可预览长图" }
+                if unchanged >= 5 { automatic = false; message = "滚动已停止，可结束并复制" }
             } else { unchanged = 0 }
         case nil: return
         }
@@ -245,12 +262,11 @@ final class CaptureSession {
         message = automatic ? "正在自动向下滚动" : "在选区内向下滚动"
     }
 
-    private func refreshThumbnail() throws {
-        guard let small = try stitcher?.image(maxDimension: 350) else { return }
-        thumbnail = NSImage(cgImage: small, size: CGSize(width: small.width, height: small.height))
+    private func refreshThumbnail(_ viewport: CGImage) {
+        thumbnail = NSImage(cgImage: viewport, size: CGSize(width: viewport.width, height: viewport.height))
     }
 
-    func finishScroll() {
+    func finishScroll(copyImmediately: Bool = true) {
         guard !finished, let stitcher, let screen, let selection else { return }
         automatic = false
         do {
@@ -260,6 +276,10 @@ final class CaptureSession {
             // This also clips strokes that crossed the selection edge.
             output = try Self.annotatedFirstScreen(raw, rect: rect, operations: model.history.operations)
             finished = true; work?.cancel(); self.stitcher = nil
+            if copyImmediately {
+                copyResult()
+                if !active { return }
+            }
             if let output {
                 thumbnail = NSImage(cgImage: output, size: CGSize(width: output.width, height: output.height))
                 message = "\(output.width) × \(output.height) px"
@@ -305,26 +325,55 @@ final class CaptureSession {
 
 private struct ScrollControls: View {
     let session: CaptureSession
+    static let footerHeight: CGFloat = 68
+    let previewHeight: CGFloat
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 0) {
             if let thumbnail = session.thumbnail {
-                Image(nsImage: thumbnail).resizable().interpolation(.high).scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).accessibilityLabel("长图预览")
-            }
-            Text(session.message).font(.caption).lineLimit(3)
-            if session.finished {
-                HStack {
-                    Button("复制", action: session.copyResult)
-                    Button("保存…", action: session.saveResult)
-                    Button("继续编辑", action: session.editResult)
-                }
-            } else {
-                HStack {
-                    Button(session.automatic ? "停止自动" : "自动向下", action: session.toggleAuto)
-                    Button("结束滚动", action: session.finishScroll)
+                if session.finished {
+                    Image(nsImage: thumbnail).resizable().scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    GeometryReader { proxy in
+                        Image(nsImage: thumbnail).resizable().interpolation(.high)
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
+                            .clipped()
+                    }
+                    .frame(height: previewHeight)
+                    .accessibilityLabel("滚动预览")
                 }
             }
-            Button("取消", action: session.cancel).controlSize(.small)
-        }.padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            VStack(spacing: 4) {
+                HStack(spacing: 4) {
+                    Text(session.message).font(.system(size: 12)).lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(action: session.cancel) {
+                        Image(systemName: "xmark").frame(width: 24, height: 24)
+                    }.buttonStyle(ClickableButtonStyle(help: "取消")).accessibilityLabel("取消")
+                }
+                if session.finished {
+                    HStack {
+                        Button("复制", action: session.copyResult)
+                        Button("保存…", action: session.saveResult)
+                        Button("继续编辑", action: session.editResult)
+                    }
+                } else {
+                    HStack {
+                        Button(session.automatic ? "停止自动" : "自动向下", action: session.toggleAuto)
+                        Spacer(minLength: 4)
+                        Button("结束并复制") { session.finishScroll() }
+                            .buttonStyle(.borderedProminent)
+                            .contextMenu {
+                                Button("预览长图…") { session.finishScroll(copyImmediately: false) }
+                            }
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: Self.footerHeight)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 9))
     }
 }

@@ -282,36 +282,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 final class PicGlideWindow: NSWindow {
     weak var model: ViewerModel?
     private var restoreFrame: NSRect?
-    private weak var tooltipRegion: CursorRegionView?
-    private var tooltipTask: Task<Void, Never>?
-    private(set) var tooltipPanel: TooltipPanel?
+    private let tips = WindowTooltips()
+    var tooltipPanel: TooltipPanel? { tips.panel }
 
-    func hideTooltip() {
-        tooltipTask?.cancel(); tooltipTask = nil; tooltipRegion = nil
-        tooltipPanel?.orderOut(nil)
-    }
-
+    func hideTooltip() { tips.hide() }
     func refreshTooltip() {
-        if tooltipRegion != nil { updateTooltip(at: mouseLocationOutsideOfEventStream) }
+        if tips.isTracking { updateTooltip(at: mouseLocationOutsideOfEventStream) }
     }
-
     private func updateTooltip(at point: NSPoint) {
-        guard isKeyWindow, NSApp.modalWindow == nil, model?.isDrawing != true,
-              let contentView, let region = CursorRegionView.region(at: point, in: contentView),
-              !region.tooltipText.isEmpty else { hideTooltip(); return }
-        if tooltipRegion === region {
-            if tooltipPanel?.isVisible == true { tooltipPanel?.show(for: region) }
-            return
-        }
-        hideTooltip(); tooltipRegion = region
-        tooltipTask = Task { [weak self, weak region] in
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, let self, let region, isKeyWindow, NSApp.modalWindow == nil,
-                  tooltipRegion === region, region.window === self,
-                  region.convert(region.cursorRect, to: nil).contains(mouseLocationOutsideOfEventStream) else { return }
-            let panel = tooltipPanel ?? TooltipPanel()
-            tooltipPanel = panel; panel.show(for: region)
-        }
+        guard isKeyWindow, model?.isDrawing != true else { hideTooltip(); return }
+        tips.update(in: self, at: point)
     }
 
     override func resignKey() { hideTooltip(); super.resignKey() }

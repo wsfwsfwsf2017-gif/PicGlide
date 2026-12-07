@@ -22,7 +22,12 @@ final class CaptureShortcuts: NSObject, NSMenuDelegate {
             entry.target = self
             return entry
         }
-        item.button?.image = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "PicGlide 截图")
+        if let icon = NSApp.applicationIconImage?.copy() as? NSImage {
+            icon.size = NSSize(width: 20, height: 20)
+            icon.isTemplate = false
+            item.button?.image = icon
+        }
+        item.button?.setAccessibilityLabel("PicGlide")
         item.button?.toolTip = "PicGlide"
         let normal = add("截图　⌥1", #selector(screenshot))
         let scroll = add("滚动截图　⌥2", #selector(scrollshot))

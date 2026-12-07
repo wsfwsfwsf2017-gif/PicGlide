@@ -129,25 +129,32 @@ private struct CaptureToolbar: View {
     let session: CaptureSession
     @Bindable var model: ViewerModel
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             ForEach([EditTool.rectangle, .pencil, .text, .mosaic], id: \.self) { tool in
-                Button { model.chooseTool(model.tool == tool ? .hand : tool) } label: {
-                    Image(systemName: tool.symbol).frame(width: 23, height: 26)
-                        .foregroundStyle(model.tool == tool ? Color.accentColor : .primary)
-                }.help(tool.title).accessibilityLabel(tool.title)
+                action(tool.title, tool.symbol, selected: model.tool == tool) {
+                    model.chooseTool(model.tool == tool ? .hand : tool)
+                }
             }
             ToolSettings(model: model)
-            Divider().frame(height: 18)
-            action("撤销", "arrow.uturn.backward", model.undo).disabled(!model.canUndo)
-            action("滚动截图", "scroll", session.startScrolling)
-            action("保存", "square.and.arrow.down", session.saveResult)
-            action("取消", "xmark", session.cancel)
-            action("完成并复制", "checkmark", session.copyResult)
+            Divider().frame(height: 22)
+            action("撤销", "arrow.uturn.backward", run: model.undo).disabled(!model.canUndo)
+            action("滚动截图", "scroll", run: session.startScrolling)
+            action("保存", "square.and.arrow.down", run: session.saveResult)
+            action("取消", "xmark", run: session.cancel)
+            action("完成并复制", "checkmark", prominent: true, run: session.copyResult)
         }
-        .padding(6).buttonStyle(.borderless).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
+        .padding(4)
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.18)).allowsHitTesting(false) }
         .fixedSize().onChange(of: model.tool) { _, _ in DispatchQueue.main.async { session.selection?.positionBar() } }
     }
-    private func action(_ name: String, _ symbol: String, _ run: @escaping () -> Void) -> some View {
-        Button(action: run) { Image(systemName: symbol).frame(width: 23, height: 26) }.help(name).accessibilityLabel(name)
+    private func action(_ name: String, _ symbol: String, selected: Bool = false,
+                        prominent: Bool = false, run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            Image(systemName: symbol).font(.system(size: 16, weight: .medium))
+                .frame(width: 38, height: 36).contentShape(Rectangle())
+        }
+        .buttonStyle(ClickableButtonStyle(selected: selected, prominent: prominent, help: name))
+        .accessibilityLabel(name)
     }
 }

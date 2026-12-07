@@ -40,6 +40,26 @@ import PicGlideCore
         try mouse(.leftMouseDragged, 300, 200)
         try mouse(.leftMouseUp, 300, 200)
         #expect(selection.region == CGRect(x: 100, y: 80, width: 200, height: 120))
+        panel.contentView?.layoutSubtreeIfNeeded()
+        let tools = CursorRegionView.regions(in: selection)
+        let names = Set(tools.map(\.helpText))
+        #expect(Set(["画框", "铅笔", "文字", "马赛克", "撤销", "滚动截图", "保存", "取消", "完成并复制"]).isSubset(of: names))
+        if screen.frame.contains(NSEvent.mouseLocation) {
+            let tool = try #require(tools.first { $0.helpText == "画框" })
+            let rect = tool.convert(tool.cursorRect, to: nil)
+            #expect(rect.width >= 36 && rect.height >= 36)
+            let p = NSPoint(x: rect.midX, y: rect.midY)
+            let global = panel.convertPoint(toScreen: p)
+            let original = try #require(CGEvent(source: nil)?.location)
+            defer { CGWarpMouseCursorPosition(original) }
+            CGWarpMouseCursorPosition(CGPoint(x: global.x, y: NSScreen.screens[0].frame.maxY - global.y))
+            let hover = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: p, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+            panel.sendEvent(hover)
+            try await Task.sleep(for: .milliseconds(450))
+            #expect(panel.childWindows?.contains { ($0 as? TooltipPanel)?.text == "画框" && $0.isVisible } == true)
+        }
         session.model.chooseTool(.rectangle)
         try await Task.sleep(for: .milliseconds(50))
         try mouse(.leftMouseDown, 140, 100)
@@ -76,7 +96,7 @@ import PicGlideCore
         try long.receive(next)
         long.finishScroll()
         #expect(long.finished)
-        long.copyResult()
+        #expect(long.selection == nil)
         let longPNG = try #require(clipboard.data(forType: .png))
         #expect(NSBitmapImageRep(data: longPNG)?.pixelsHigh == Int(160*scale))
         #expect(delegate.model.imageID == originalID)

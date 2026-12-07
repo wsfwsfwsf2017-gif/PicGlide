@@ -118,6 +118,38 @@ final class CursorRegionView: NSView {
 }
 
 @MainActor
+final class WindowTooltips {
+    private weak var region: CursorRegionView?
+    private var task: Task<Void, Never>?
+    private(set) var panel: TooltipPanel?
+    var isTracking: Bool { region != nil }
+
+    func hide() {
+        task?.cancel(); task = nil; region = nil
+        panel?.orderOut(nil)
+    }
+
+    func update(in window: NSWindow, at point: NSPoint) {
+        guard NSApp.modalWindow == nil, let root = window.contentView,
+              let next = CursorRegionView.region(at: point, in: root),
+              !next.tooltipText.isEmpty else { hide(); return }
+        if region === next {
+            if panel?.isVisible == true, panel?.text != next.tooltipText { panel?.show(for: next) }
+            return
+        }
+        hide(); region = next
+        task = Task { [weak self, weak next, weak window] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self, let next, let window, window.isVisible,
+                  NSApp.modalWindow == nil, region === next, next.window === window,
+                  next.convert(next.cursorRect, to: nil).contains(window.mouseLocationOutsideOfEventStream) else { return }
+            let tip = panel ?? TooltipPanel()
+            panel = tip; tip.show(for: next)
+        }
+    }
+}
+
+@MainActor
 final class TooltipPanel: NSPanel {
     private(set) var text = ""
     override var canBecomeKey: Bool { false }
@@ -152,6 +184,7 @@ final class TooltipPanel: NSPanel {
         setFrame(NSRect(origin: origin, size: size), display: true)
         if parent !== owner {
             parent?.removeChildWindow(self)
+            level = owner.level
             owner.addChildWindow(self, ordered: .above)
         }
         orderFront(nil)
