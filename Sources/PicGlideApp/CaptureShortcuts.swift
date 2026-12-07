@@ -23,7 +23,9 @@ final class CaptureShortcuts: NSObject, NSMenuDelegate {
             return entry
         }
         if let icon = NSApp.applicationIconImage?.copy() as? NSImage {
-            icon.size = NSSize(width: 20, height: 20)
+            let side = min(NSStatusBar.system.thickness, 24)
+            icon.size = NSSize(width: side, height: side)
+            item.button?.imageScaling = .scaleNone
             icon.isTemplate = false
             item.button?.image = icon
         }
