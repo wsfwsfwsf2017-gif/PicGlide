@@ -8,16 +8,12 @@ struct ViewerView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @FocusState private var focusedBrowserControl: BrowserControl?
-    @ToolOptionsState private var showsToolOptions = false
 
     private enum BrowserControl: Hashable { case previous, next, zoom }
 
     private var canvasColor: Color {
         colorScheme == .dark ? Color(white: 0.085) : Color(white: 0.91)
     }
-
-    private var showsColor: Bool { [.pencil, .rectangle, .fill, .text].contains(model.parameterTool) }
-    private var hasToolOptions: Bool { [.pencil, .rectangle, .mosaic, .text].contains(model.parameterTool) }
 
     var body: some View {
         GeometryReader { geometry in
@@ -64,16 +60,7 @@ struct ViewerView: View {
             model.toolbarFocused = control != nil
             model.revealControls()
         }
-        .onChange(of: model.tool) { _, _ in showsToolOptions = false }
-        .onChange(of: model.selectedTextID) { _, _ in showsToolOptions = false }
-        .onChange(of: model.isEditing) { _, _ in showsToolOptions = false }
-        .onChange(of: model.isBusy) { _, busy in if busy { showsToolOptions = false } }
-        .onChange(of: showsToolOptions) { _, isOpen in
-            if !isOpen {
-                model.finishTextStyle()
-                if model.textDraft != nil { model.canvas?.focusTextInput() }
-            }
-        }
+
     }
 
     private func navigationButton(_ direction: Int) -> some View {
@@ -185,11 +172,7 @@ struct ViewerView: View {
                     .accessibilityLabel(tool.title).accessibilityIdentifier("tool.\(tool.rawValue)")
                     .accessibilityAddTraits(model.tool == tool ? .isSelected : [])
                 }
-                if showsColor || hasToolOptions {
-                    separator
-                    if showsColor { colorControl }
-                    if hasToolOptions { parameterControl }
-                }
+                ToolSettings(model: model)
                 separator
                 iconButton(model.undoTitle, symbol: "arrow.uturn.backward", enabled: model.canUndo,
                            help: model.pendingCrop != nil ? "先确认裁剪" : model.canUndo ? "\(model.undoTitle)（⌘Z）" : "无法撤销", action: model.undo)
@@ -227,23 +210,6 @@ struct ViewerView: View {
         .disabled(model.isBusy)
     }
 
-    private var colorControl: some View {
-        SimpleColorPicker(color: NSColor(cgColor: model.parameterInk.cgColor) ?? .black,
-            label: "\(model.parameterTool.title)颜色", onChange: model.setParameterColor, onClose: model.finishTextStyle)
-            .frame(width: 44, height: 24)
-            .background(CursorRegion(cursor: .pointingHand, help: "颜色与透明度"))
-    }
-
-    private var parameterControl: some View {
-        Button { showsToolOptions.toggle() } label: {
-            Image(systemName: "slider.horizontal.3")
-                .font(.system(size: 14, weight: .medium)).frame(width: 32, height: 32)
-        }
-        .buttonStyle(ClickableButtonStyle(selected: showsToolOptions, help: "工具参数"))
-        .accessibilityLabel("工具参数").accessibilityIdentifier("tool.parameters")
-        .popover(isPresented: $showsToolOptions, arrowEdge: .bottom) { toolOptions }
-    }
-
     private var zoomMenu: some View {
         Menu {
             Button("适应窗口（⌘0）") { model.setZoom(actualSize: false) }
@@ -259,38 +225,6 @@ struct ViewerView: View {
         .background(CursorRegion(cursor: .pointingHand, help: "缩放"))
         .accessibilityLabel("缩放比例").accessibilityIdentifier("view.zoom")
         .focused($focusedBrowserControl, equals: .zoom)
-    }
-
-    @ViewBuilder private var toolOptions: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            switch model.parameterTool {
-            case .mosaic:
-                parameter("大小", value: $model.mosaicDiameter, range: 8...512, unit: "px", id: "mosaicDiameter", sliderWidth: 100)
-                parameter("颗粒", value: $model.blockSize, range: 4...64, unit: "px", id: "blockSize", sliderWidth: 100)
-            case .pencil, .rectangle:
-                parameter("粗细", value: $model.lineWidth, range: 1...64, unit: "px", id: "lineWidth", sliderWidth: 100)
-            case .text:
-                parameter("字号", value: Binding(get: { model.parameterTextSize }, set: { model.changeTextStyle(fontSize: $0) }),
-                    range: 8...512, unit: "px", id: "textSize", sliderWidth: 100)
-                Toggle("加粗", isOn: Binding(get: { model.parameterTextBold }, set: { model.changeTextStyle(bold: $0) }))
-                    .accessibilityIdentifier("parameter.textBold")
-            default: EmptyView()
-            }
-        }
-        .font(.system(size: 12)).padding(14)
-    }
-
-    private func parameter(_ title: String, value: Binding<Double>, range: ClosedRange<Double>,
-                           unit: String, id: String, sliderWidth: CGFloat) -> some View {
-        HStack(spacing: 5) {
-            Text(title).foregroundStyle(.secondary).fixedSize()
-            ParameterSlider(value: value, range: range, label: title)
-                .frame(width: sliderWidth, height: 24)
-            ParameterField(value: value, range: range, label: "\(model.parameterTool.title)\(title)", id: id, model: model)
-                .frame(width: 48, height: 24)
-                .background(CursorRegion(cursor: .iBeam, help: title))
-            Text(unit).foregroundStyle(.secondary).fixedSize()
-        }
     }
 
     private var separator: some View {
@@ -336,4 +270,80 @@ struct CropControls: View {
         .shadow(color: .black.opacity(0.1), radius: 8, y: 3)
         .disabled(model.isBusy || model.isDrawing)
     }
+}
+
+struct ToolSettings: View {
+    @Bindable var model: ViewerModel
+    @ToolOptionsState private var showsToolOptions = false
+    private var showsColor: Bool { [.pencil, .rectangle, .fill, .text].contains(model.parameterTool) }
+    private var hasToolOptions: Bool { [.pencil, .rectangle, .mosaic, .text].contains(model.parameterTool) }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if showsColor || hasToolOptions {
+                Divider().frame(height: 19)
+                if showsColor { colorControl }
+                if hasToolOptions { parameterControl }
+            }
+        }
+        .onChange(of: model.tool) { _, _ in showsToolOptions = false }
+        .onChange(of: model.selectedTextID) { _, _ in showsToolOptions = false }
+        .onChange(of: model.isEditing) { _, _ in showsToolOptions = false }
+        .onChange(of: model.isBusy) { _, busy in if busy { showsToolOptions = false } }
+        .onChange(of: showsToolOptions) { _, isOpen in
+            if !isOpen {
+                model.finishTextStyle()
+                if model.textDraft != nil { model.canvas?.focusTextInput() }
+            }
+        }
+    }
+    private var colorControl: some View {
+        SimpleColorPicker(color: NSColor(cgColor: model.parameterInk.cgColor) ?? .black,
+            label: "\(model.parameterTool.title)颜色", onChange: model.setParameterColor, onClose: model.finishTextStyle)
+            .frame(width: 44, height: 24)
+            .background(CursorRegion(cursor: .pointingHand, help: "颜色与透明度"))
+    }
+
+    private var parameterControl: some View {
+        Button { showsToolOptions.toggle() } label: {
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 14, weight: .medium)).frame(width: 32, height: 32)
+        }
+        .buttonStyle(ClickableButtonStyle(selected: showsToolOptions, help: "工具参数"))
+        .accessibilityLabel("工具参数").accessibilityIdentifier("tool.parameters")
+        .popover(isPresented: $showsToolOptions, arrowEdge: .bottom) { toolOptions }
+    }
+
+    @ViewBuilder private var toolOptions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            switch model.parameterTool {
+            case .mosaic:
+                parameter("大小", value: $model.mosaicDiameter, range: 8...512, unit: "px", id: "mosaicDiameter", sliderWidth: 100)
+                parameter("颗粒", value: $model.blockSize, range: 4...64, unit: "px", id: "blockSize", sliderWidth: 100)
+            case .pencil, .rectangle:
+                parameter("粗细", value: $model.lineWidth, range: 1...64, unit: "px", id: "lineWidth", sliderWidth: 100)
+            case .text:
+                parameter("字号", value: Binding(get: { model.parameterTextSize }, set: { model.changeTextStyle(fontSize: $0) }),
+                    range: 8...512, unit: "px", id: "textSize", sliderWidth: 100)
+                Toggle("加粗", isOn: Binding(get: { model.parameterTextBold }, set: { model.changeTextStyle(bold: $0) }))
+                    .accessibilityIdentifier("parameter.textBold")
+            default: EmptyView()
+            }
+        }
+        .font(.system(size: 12)).padding(14)
+    }
+
+    private func parameter(_ title: String, value: Binding<Double>, range: ClosedRange<Double>,
+                           unit: String, id: String, sliderWidth: CGFloat) -> some View {
+        HStack(spacing: 5) {
+            Text(title).foregroundStyle(.secondary).fixedSize()
+            ParameterSlider(value: value, range: range, label: title)
+                .frame(width: sliderWidth, height: 24)
+            ParameterField(value: value, range: range, label: "\(model.parameterTool.title)\(title)", id: id, model: model)
+                .frame(width: 48, height: 24)
+                .background(CursorRegion(cursor: .iBeam, help: title))
+            Text(unit).foregroundStyle(.secondary).fixedSize()
+        }
+    }
+
 }

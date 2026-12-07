@@ -281,25 +281,40 @@ final class ViewerModel {
                     return (RenderedImage(image: image, bounds: size.bounds), preview)
                 }.value
                 guard let self else { return }
-                loadTask?.cancel(); preloadTask?.cancel(); renderTask?.cancel(); resolutionTask?.cancel()
-                savedFeedbackTask?.cancel(); canvas?.cancelPendingMosaics()
-                generation = UUID(); imageID = UUID(); cancelGestureID = UUID()
-                source = base.image; originalBounds = base.bounds; frame = preview
-                metadata = nil; currentURL = nil; files = []; fingerprint = nil; saveFormat = nil; multiFrame = false
-                history = EditHistory(); editRevision = 0; frameRevision = 0
-                clearTextEditing()
-                pendingCrop = nil; pendingMosaicCount = 0; isDrawing = false
-                isLoading = false; isCreatingCanvas = false; loadingError = nil; savedFeedback = false
-                requestedDimension = 2048; viewportCommand = nil
-                isEditing = true; tool = .pencil; color = .black; lineWidth = 6; opacity = 1
-                textSize = 32; textBold = false
-                window?.title = "未命名 — PicGlide"; window?.isDocumentEdited = true
-                window?.makeFirstResponder(canvas); revealControls()
+                useUntitledImage(base, preview: preview, initialTool: .pencil)
             } catch {
                 guard let self else { return }
                 isCreatingCanvas = false; showError(error); revealControls()
             }
         }
+    }
+
+    func closeDocument() {
+        loadTask?.cancel(); preloadTask?.cancel(); renderTask?.cancel(); resolutionTask?.cancel()
+        hideTask?.cancel(); savedFeedbackTask?.cancel(); canvas?.cancelPendingMosaics()
+        generation = UUID(); imageID = UUID(); cancelGestureID = UUID()
+        clearTextEditing()
+        frame = nil; source = nil; metadata = nil; originalBounds = nil; currentURL = nil; files = []
+        history = EditHistory(); pendingCrop = nil; isEditing = false; isDrawing = false
+        isLoading = false; loadingError = nil; savedFeedback = false
+        window?.title = "PicGlide"; window?.isDocumentEdited = false
+    }
+
+    func useUntitledImage(_ base: RenderedImage, preview: RenderedImage? = nil, initialTool: EditTool = .hand) {
+        loadTask?.cancel(); preloadTask?.cancel(); renderTask?.cancel(); resolutionTask?.cancel()
+        savedFeedbackTask?.cancel(); canvas?.cancelPendingMosaics()
+        generation = UUID(); imageID = UUID(); cancelGestureID = UUID()
+        source = base.image; originalBounds = base.bounds; frame = preview ?? base
+        metadata = nil; currentURL = nil; files = []; fingerprint = nil; saveFormat = nil; multiFrame = false
+        history = EditHistory(); editRevision = 0; frameRevision = 0
+        clearTextEditing()
+        pendingCrop = nil; pendingMosaicCount = 0; isDrawing = false
+        isLoading = false; isCreatingCanvas = false; loadingError = nil; savedFeedback = false
+        requestedDimension = 2048; viewportCommand = nil
+        isEditing = true; tool = initialTool; color = .black; lineWidth = 6; opacity = 1
+        textSize = 32; textBold = false
+        window?.title = "未命名 — PicGlide"; window?.isDocumentEdited = true
+        window?.makeFirstResponder(canvas); revealControls()
     }
 
     func fill(at point: CGPoint) {
@@ -551,7 +566,7 @@ final class ViewerModel {
         guard canRestore else { return }
         let alert = NSAlert()
         alert.messageText = "舍弃未保存的修改？"
-        alert.informativeText = isUntitled ? "画布将恢复到新建时的白色背景，尺寸保持不变。放弃的修改无法撤销。"
+        alert.informativeText = isUntitled ? "将恢复到开始编辑时的画面，尺寸保持不变。放弃的修改无法撤销。"
             : "图片将恢复到最近一次保存的状态。已保存的内容会保留，放弃的修改无法撤销。"
         alert.addButton(withTitle: "取消").keyEquivalent = "\r"
         alert.addButton(withTitle: "舍弃修改").hasDestructiveAction = true

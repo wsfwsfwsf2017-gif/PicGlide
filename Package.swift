@@ -13,6 +13,7 @@ let package = Package(
             .product(name: "libwebp", package: "libwebp-Xcode")
         ]),
         .executableTarget(name: "PicGlideApp", dependencies: ["PicGlideCore"]),
-        .testTarget(name: "PicGlideCoreTests", dependencies: ["PicGlideCore"])
+        .testTarget(name: "PicGlideCoreTests", dependencies: ["PicGlideCore"]),
+        .testTarget(name: "PicGlideCaptureTests", dependencies: ["PicGlideApp", "PicGlideCore"])
     ]
 )

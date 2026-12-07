@@ -4,7 +4,8 @@ import PicGlideCore
 
 struct ImageCanvas: NSViewRepresentable {
     let model: ViewerModel
-    func makeNSView(context: Context) -> CanvasView { CanvasView(model: model) }
+    var fixedToScreen = false
+    func makeNSView(context: Context) -> CanvasView { CanvasView(model: model, fixedToScreen: fixedToScreen) }
     func updateNSView(_ view: CanvasView, context: Context) { view.update() }
 }
 
@@ -44,11 +45,14 @@ final class CanvasView: NSView {
     override var acceptsFirstResponder: Bool { true }
     var hasActiveGesture: Bool { dragStart != nil || textDrag != nil }
 
-    init(model: ViewerModel) {
+    let fixedToScreen: Bool
+
+    init(model: ViewerModel, fixedToScreen: Bool = false) {
+        self.fixedToScreen = fixedToScreen
         self.model = model
         super.init(frame: .zero)
         model.canvas = self
-        registerForDraggedTypes([.fileURL])
+        if !fixedToScreen { registerForDraggedTypes([.fileURL]) }
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
         setAccessibilityLabel("图片画布")
@@ -105,7 +109,8 @@ final class CanvasView: NSView {
         let previous = viewport.viewSize
         viewport.viewSize = bounds.size
         let reserved = model.isEditing ? model.editorPanelHeight + 20 : 0
-        if workspaceHeight != reserved, previous != .zero {
+        if fixedToScreen { viewport.fit() }
+        else if workspaceHeight != reserved, previous != .zero {
             // Keep the image at the same screen position when tool rows change the canvas height.
             viewport.pan.x += (previous.width - bounds.width) / 2
             viewport.pan.y += (previous.height - bounds.height) / 2
@@ -593,14 +598,14 @@ final class CanvasView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard model.frame != nil, !model.isBusy else { return }
+        guard !fixedToScreen, model.frame != nil, !model.isBusy else { return }
         let delta = event.scrollingDeltaY / (event.hasPreciseScrollingDeltas ? 12 : 1)
         viewport.zoom(by: pow(1.12, max(-12, min(12, delta))), around: convert(event.locationInWindow, from: nil))
         fitMode = false; notifyZoom(); updateCropControls(); updateTextEditor(); model.revealControls(); needsDisplay = true
     }
 
     override func magnify(with event: NSEvent) {
-        guard model.frame != nil, !model.isBusy else { return }
+        guard !fixedToScreen, model.frame != nil, !model.isBusy else { return }
         viewport.zoom(by: max(0.1, 1 + event.magnification), around: convert(event.locationInWindow, from: nil))
         fitMode = false; notifyZoom(); updateCropControls(); updateTextEditor(); model.revealControls(); needsDisplay = true
     }
@@ -631,7 +636,7 @@ final class CanvasView: NSView {
         case 123, 126: model.navigate(-1)
         case 124, 125: model.navigate(1)
         case 49:
-            spaceHeld = true; window?.invalidateCursorRects(for: self)
+            spaceHeld = !fixedToScreen; window?.invalidateCursorRects(for: self)
         case 36, 76: model.applyCrop()
         case 53:
             if model.textDraft != nil { model.cancelTextDraft() }

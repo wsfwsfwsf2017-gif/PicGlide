@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Darwin
+import Carbon
 
 @main @MainActor
 enum PicGlideApp {
@@ -14,7 +15,7 @@ enum PicGlideApp {
         #endif
         let delegate = AppDelegate()
         application.delegate = delegate
-        application.setActivationPolicy(.regular)
+        application.setActivationPolicy(.accessory)
         application.run()
         withExtendedLifetime(delegate) {}
     }
@@ -24,6 +25,42 @@ enum PicGlideApp {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     let model = ViewerModel()
     private(set) var window: PicGlideWindow!
+    private var shortcuts: CaptureShortcuts?
+    private var capture: CaptureSession?
+    private var launchedAtLogin = false
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        launchedAtLogin = isLoginEvent
+    }
+
+    private var isLoginEvent: Bool {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        return event?.eventID == kAEOpenApplication &&
+            event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == UInt32(keyAELaunchedAsLogInItem)
+    }
+
+    func startCapture(scrolling: Bool) {
+        guard capture == nil, NSApp.modalWindow == nil, !model.isDrawing else { return }
+        let session = CaptureSession(delegate: self, scrolling: scrolling)
+        capture = session; session.begin()
+    }
+
+    func captureEnded(_ session: CaptureSession) { if capture === session { capture = nil } }
+
+    @objc func showViewer() {
+        NSApp.setActivationPolicy(.regular)
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showViewer(); return false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        capture?.cancel(); shortcuts?.stop()
+    }
+
     private var allowClose = false
     private var allowTermination = false
     private var trackingMenus: Set<ObjectIdentifier> = []
@@ -48,8 +85,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let initialSize = window.frame.size
         window.setFrameAutosaveName("PicGlideWindow")
         model.window = window
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        let background = launchedAtLogin || isLoginEvent
+        if !background || model.currentURL != nil { showViewer() }
+        shortcuts = CaptureShortcuts(delegate: self)
         if let screen = window.screen, window.frame.equalTo(screen.visibleFrame) {
             let area = screen.visibleFrame
             let size = NSSize(width: min(initialSize.width, area.width), height: min(initialSize.height, area.height))
@@ -58,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             window.setFrame(NSRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2,
                                    width: size.width, height: size.height), display: false)
         }
-        window.fillScreen()
+        if window.isVisible { window.fillScreen() }
         if model.currentURL == nil, let argument = CommandLine.arguments.dropFirst().first,
            !argument.hasPrefix("-") { model.requestOpen(URL(fileURLWithPath: argument)) }
         #if DEBUG
@@ -75,12 +113,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func application(_ sender: NSApplication, openFiles filenames: [String]) {
         if let first = filenames.first {
             model.requestOpen(URL(fileURLWithPath: first))
-            window?.makeKeyAndOrderFront(nil)
+            showViewer()
         }
         sender.reply(toOpenOrPrint: .success)
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if allowTermination { return .terminateNow }
@@ -98,9 +136,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard !model.isBusy, model.pendingMosaicCount == 0 else { return false }
         if !model.needsLeaveConfirmation { return true }
         model.confirmLeaving { [weak self] in
-            self?.allowClose = true; self?.allowTermination = true; sender.close()
+            self?.allowClose = true; sender.close()
         }
         return false
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        allowClose = false
+        // Closing a document leaves the menu bar capture service running.
+        model.closeDocument()
+        NSApp.setActivationPolicy(.accessory)
     }
 
     func windowDidResignKey(_ notification: Notification) {
