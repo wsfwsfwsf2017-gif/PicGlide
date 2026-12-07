@@ -191,7 +191,8 @@ final class CaptureSession {
                 try Task.checkCancellation()
                 let (filter, config) = try await screen.scrollSource(region: local, excluding: ids)
                 let center = CGPoint(x: local.midX, y: local.midY)
-                let pid = screen.window(at: center)?.owningApplication?.processID
+                let target = screen.window(at: center)
+                let hitPoint = CGPoint(x: screen.screen.frame.minX + center.x, y: screen.screen.frame.maxY - center.y)
                 while !Task.isCancelled && active && !finished {
                     let frame = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                     try Task.checkCancellation()
@@ -199,11 +200,12 @@ final class CaptureSession {
                     try receive(frame)
                     guard !finished else { return }
                     if automatic {
-                        guard let pid, let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                        guard let target, NSWindow.windowNumber(at: hitPoint, belowWindowWithWindowNumber: 0) == Int(target.windowID),
+                              let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
                             wheelCount: 1, wheel1: -Int32(max(1, min(120, local.height/5))), wheel2: 0, wheel3: 0)
                         else { automatic = false; message = "请手动滚动"; continue }
                         event.location = CGPoint(x: screen.quartzBounds.minX + center.x, y: screen.quartzBounds.minY + center.y)
-                        event.postToPid(pid)
+                        event.post(tap: .cghidEventTap)
                     }
                     try await Task.sleep(for: .milliseconds(180))
                 }
