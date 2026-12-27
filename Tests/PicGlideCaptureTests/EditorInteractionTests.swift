@@ -4,7 +4,17 @@ import Testing
 import PicGlideCore
 @testable import PicGlideApp
 
-@MainActor @Test func editorFileNameCopy() async throws {
+extension WindowInteractionTests {
+    @MainActor @Test func editorFileNameCopy() async throws {
+        try await checkFileNameCopy()
+    }
+
+    @MainActor @Test func editorToolbarAndTextPreview() async throws {
+        try await checkToolbarAndTextPreview()
+    }
+}
+
+@MainActor private func checkFileNameCopy() async throws {
     _ = NSApplication.shared
     let clipboard = NSPasteboard.withUniqueName()
     defer { clipboard.releaseGlobally() }
@@ -55,7 +65,7 @@ import PicGlideCore
     }
 }
 
-@MainActor @Test func editorToolbarAndTextPreview() async throws {
+@MainActor private func checkToolbarAndTextPreview() async throws {
     _ = NSApplication.shared
     let delegate = AppDelegate()
     let model = delegate.model

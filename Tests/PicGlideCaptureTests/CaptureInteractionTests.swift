@@ -5,10 +5,12 @@ import PicGlideCore
 
 @MainActor
 private final class ScrollFixture {
+    var firstFrame: CGImage?
     var frame: CGImage?
     var requests = 0
     func read() throws -> CGImage {
         requests += 1
+        if requests == 1, let firstFrame { return firstFrame }
         guard let frame else { throw PicGlideError.invalidImage }
         return frame
     }
@@ -39,7 +41,15 @@ private func key(_ code: UInt16, modifiers: NSEvent.ModifierFlags = [], in windo
         characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
 }
 
-@MainActor @Test func captureSelectionAndClipboard() async throws {
+// These tests share AppKit's key window and pointer, including across suspension points.
+@Suite(.serialized)
+struct WindowInteractionTests {
+    @MainActor @Test func captureSelectionAndClipboard() async throws {
+        try await checkCaptureSelectionAndClipboard()
+    }
+}
+
+@MainActor private func checkCaptureSelectionAndClipboard() async throws {
     _ = NSApplication.shared
     let delegate = AppDelegate()
     let clipboard = NSPasteboard.withUniqueName()
@@ -163,10 +173,9 @@ private func key(_ code: UInt16, modifiers: NSEvent.ModifierFlags = [], in windo
         #expect(outline.hasShadow == false && outline.contentView?.layer?.borderWidth == 2)
         let next = try #require(source.cropping(to: frozen.pixels(longRoot.region.offsetBy(dx: 0, dy: 40))))
         let first = try #require(source.cropping(to: frozen.pixels(longRoot.region)))
-        frames.frame = first
-        long.finishScroll()
-        try await waitUntil { frames.requests >= 1 }
+        frames.firstFrame = first
         frames.frame = next
+        long.finishScroll()
         try await waitUntil { long.finished }
         #expect(frames.requests >= 3)
         #expect(long.finished && !outline.isVisible)
