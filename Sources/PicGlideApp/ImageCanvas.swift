@@ -32,7 +32,7 @@ final class CanvasView: NSView {
     private var textDrag: (id: UUID, start: CGPoint, original: RenderedImage, current: RenderedImage)?
     var mosaicPreview: CGImage? { mosaicFrame?.image }
     private var mosaicFrame: RenderedImage?
-    private var completedMosaics: [(revision: Int, operations: [EditOperation])] = []
+    private var completedMosaics: [(revision: Int, index: Int, operation: EditOperation)] = []
     private var pendingMosaics: [(id: UUID, points: [CGPoint], diameter: Double, blockSize: Double)] = []
     private var mosaicTask: Task<Void, Never>?
     private var mosaicID = UUID()
@@ -249,8 +249,11 @@ final class CanvasView: NSView {
             context.setFillColor(NSColor.white.withAlphaComponent(0.06).cgColor)
             context.fill(rect)
         }
-        completedMosaics.removeAll {
-            $0.revision <= model.frameRevision || !model.history.operations.starts(with: $0.operations)
+        if !completedMosaics.isEmpty {
+            let operations = model.history.operations
+            completedMosaics.removeAll {
+                $0.revision <= model.frameRevision || !operations.indices.contains($0.index) || operations[$0.index] != $0.operation
+            }
         }
         let paintingMosaic = !completedMosaics.isEmpty || (model.tool == .mosaic && !stroke.isEmpty && mosaicFrame != nil)
         if paintingMosaic { context.beginTransparencyLayer(auxiliaryInfo: nil) }
@@ -261,9 +264,7 @@ final class CanvasView: NSView {
         context.restoreGState()
 
         for completed in completedMosaics {
-            if let operation = completed.operations.last {
-                drawMosaic(operation, in: context)
-            }
+            drawMosaic(completed.operation, in: context)
         }
         if model.tool == .mosaic, !stroke.isEmpty, let mosaicFrame {
             drawMosaic(.mosaic(stroke, diameter: strokeDiameter, blockSize: strokeBlockSize, patch: mosaicFrame), in: context)
@@ -322,7 +323,9 @@ final class CanvasView: NSView {
     }
 
     private func drawText(in context: CGContext) {
-        guard !model.textOverlay.annotations.isEmpty else { return }
+        let preview = textEditor?.preview
+        let overlay = preview ?? model.textOverlay
+        guard !overlay.annotations.isEmpty else { return }
         let origin = viewport.viewPoint(from: .zero)
         let transform = CGAffineTransform(a: viewport.scale, b: 0, c: 0, d: viewport.scale, tx: origin.x, ty: origin.y)
         let replacement = textDrag.map { (id: $0.id, patch: $0.current) }
@@ -332,8 +335,8 @@ final class CanvasView: NSView {
         context.saveGState()
         context.clip(to: bounds)
         context.interpolationQuality = .high
-        model.textOverlay.draw(in: context, bounds: viewport.imageBounds, transform: transform,
-            hiding: model.textDraft?.id, replacing: replacement, liveMask: liveMask)
+        overlay.draw(in: context, bounds: viewport.imageBounds, transform: transform,
+            hiding: preview == nil ? model.textDraft?.id : nil, replacing: replacement, liveMask: liveMask)
         if model.canSelectText, model.textDraft == nil, let annotation = model.selectedText {
             let patch = replacement?.patch ?? annotation.patch
             let visible = patch.bounds.intersection(viewport.imageBounds)
@@ -443,9 +446,10 @@ final class CanvasView: NSView {
     }
 
     private func commitMosaic(_ points: [CGPoint], diameter: Double, blockSize: Double, preview: RenderedImage) throws {
-        let patch = try ImageRenderer.mosaicPatch(from: preview, points: points, diameter: diameter)
-        if let revision = model.commit(.mosaic(points, diameter: diameter, blockSize: blockSize, patch: patch)) {
-            completedMosaics.append((revision, model.history.operations))
+        let patch = try autoreleasepool { try ImageRenderer.mosaicPatch(from: preview, points: points, diameter: diameter) }
+        let operation = EditOperation.mosaic(points, diameter: diameter, blockSize: blockSize, patch: patch)
+        if let revision = model.commit(operation) {
+            completedMosaics.append((revision, model.history.operations.count - 1, operation))
             needsDisplay = true
         }
     }

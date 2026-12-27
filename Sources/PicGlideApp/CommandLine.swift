@@ -23,6 +23,7 @@ enum AgentCommandLine {
                     "ranges": ["diameter": [8, 512], "blockSize": [4, 64], "lineWidth": [1, 64], "opacity": [0.05, 1]],
                     "inputFormats": ImageFormat.extensions.sorted(),
                     "outputFormats": ["png", "jpg", "jpeg", "webp"], "overwrite": false,
+                    "outputLimits": ["webp": ["maxDimension": ImageFormat.webPMaxDimension, "afterCrop": true]],
                     "multiFrame": "first frame only; warning returned", "version": appVersion,
                     "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "development",
                     "documentation": Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/Agent使用说明.md").path]

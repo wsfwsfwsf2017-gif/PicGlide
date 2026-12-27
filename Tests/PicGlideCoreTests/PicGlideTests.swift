@@ -434,3 +434,42 @@ private func highContrastImage(width: Int = 4096, height: Int = 3072, alpha: UIn
     #expect(frame.image.width == 100)
     #expect(files.count == 1)
 }
+
+@Test func confirmedTargetRejectsLateNameAndReplacementConflicts() throws {
+    let folder = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appendingPathComponent("new.png")
+    let new = try SaveTarget.confirmed(url)
+    let bytes = try ImageCodec.encode(image(), format: .png)
+    try bytes.write(to: url)
+    #expect(throws: AutomationError.self) { try new.save(image: image(width: 60), format: .png) }
+    #expect(try Data(contentsOf: url) == bytes)
+    let replace = try SaveTarget.confirmed(url)
+    let changed = try ImageCodec.encode(image(width: 21), format: .png)
+    try changed.write(to: url, options: .atomic)
+    #expect(throws: PicGlideError.self) { try replace.save(image: image(), format: .png) }
+    #expect(try Data(contentsOf: url) == changed)
+    let confirmed = try SaveTarget.confirmed(url)
+    try confirmed.save(image: image(width: 31), format: .png)
+    #expect(try ImageMetadata.read(url).pixelSize.width == 31)
+    let link = folder.appendingPathComponent("link.png")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: url)
+    #expect(throws: PicGlideError.self) { try SaveTarget.confirmed(link) }
+    try FileManager.default.removeItem(at: url)
+    #expect(throws: PicGlideError.self) { try SaveTarget.confirmed(link) }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["link.png"])
+}
+
+@Test func fullResolutionReadChecksSourceIdentity() throws {
+    let folder = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appendingPathComponent("source.png")
+    let opened = try ImageFiles.save(image: image(width: 3000), format: .png, to: url)
+    #expect(try ImageCodec.decode(url, maxDimension: 3000, matching: opened).width == 3000)
+    for width in [3000, 1300] {
+        try ImageCodec.encode(image(width: width, alpha: 128), format: .png).write(to: url, options: .atomic)
+        #expect(throws: PicGlideError.self) {
+            try ImageCodec.decode(url, maxDimension: 3000, matching: opened)
+        }
+    }
+}

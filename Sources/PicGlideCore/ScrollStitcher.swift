@@ -37,11 +37,11 @@ public struct ScrollStitcher {
         let next = try Self.samples(frame)
         if previous == next { return .duplicate }
         let stride = Self.columns * 4
-        func matches(_ a: Int, _ b: Int) -> Bool {
+        func matches(_ a: Int, _ b: Int, tolerance: Int = 10) -> Bool {
             var bad = 0
             for column in 0..<Self.columns {
                 let p = a * stride + column * 4, q = b * stride + column * 4
-                for c in 0..<3 where abs(Int(previous[p+c]) - Int(next[q+c])) > 10 {
+                for c in 0..<3 where abs(Int(previous[p+c]) - Int(next[q+c])) > tolerance {
                     bad += 1; break
                 }
                 if bad > 3 { return false }
@@ -64,7 +64,8 @@ public struct ScrollStitcher {
                 let y = top + n * overlap / min(overlap, 32)
                 if matches(y + shift, y) {
                     hits += 1
-                    if !matches(y, y) { evidence += 1 }
+                    // Near-repeating rows can pass the broad similarity check even without overlap.
+                    if evidence < 3, !matches(y, y), matches(y + shift, y, tolerance: 3) { evidence += 1 }
                 }
                 checked += 1
                 if checked - hits > 3 { break }

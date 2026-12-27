@@ -100,6 +100,8 @@ public enum ImageRenderer {
             guard let scaled = context.makeImage() else { throw PicGlideError.invalidImage }
             image = scaled
         }
+        // Raster operations share a bitmap until a crop changes the pixel coordinate system.
+        var bitmap: CGContext?
         for operation in operations {
             try Task.checkCancellation()
             if case .text = operation { continue }
@@ -110,6 +112,11 @@ public enum ImageRenderer {
                        width: rect.width * sx, height: rect.height * sy)
             }
             if case let .crop(rect) = operation {
+                if let previous = bitmap {
+                    guard let rendered = previous.makeImage() else { throw PicGlideError.invalidImage }
+                    image = rendered
+                    bitmap = nil
+                }
                 let croppedBounds = bounds.intersection(rect.integral)
                 guard !croppedBounds.isEmpty, !croppedBounds.isNull,
                       let cropped = image.cropping(to: localRect(croppedBounds).integral)
@@ -117,13 +124,21 @@ public enum ImageRenderer {
                 image = cropped; bounds = croppedBounds
                 continue
             }
-            let context = try context(width: image.width, height: image.height)
-            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            let context: CGContext
+            if let bitmap {
+                context = bitmap
+            } else {
+                context = try Self.context(width: image.width, height: image.height)
+                context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+                bitmap = context
+            }
+            context.saveGState()
+            defer { context.restoreGState() }
             switch operation {
             case let .fill(mask, ink):
                 let rect = localRect(mask.bounds)
                 let target = CGRect(x: rect.minX, y: CGFloat(image.height) - rect.maxY, width: rect.width, height: rect.height)
-                context.clip(to: target, mask: mask.image)
+                if mask.image !== solidFillMask { context.clip(to: target, mask: mask.image) }
                 context.setFillColor(ink.cgColor); context.fill(target)
             case let .mosaic(points, diameter, blockSize, patch):
                 guard diameter.isFinite, diameter > 0,
@@ -160,7 +175,9 @@ public enum ImageRenderer {
                 }
             case .crop, .text: break
             }
-            guard let rendered = context.makeImage() else { throw PicGlideError.invalidImage }
+        }
+        if let bitmap {
+            guard let rendered = bitmap.makeImage() else { throw PicGlideError.invalidImage }
             image = rendered
         }
         if includeText {

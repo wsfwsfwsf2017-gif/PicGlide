@@ -5,6 +5,7 @@ import libwebp
 
 public enum PicGlideError: LocalizedError {
     case unreadable, invalidImage, encodingFailed, unsupportedFormat, readOnly, externallyChanged, multiFrame
+    case sourceChanged, webPTooLarge
 
     public var errorDescription: String? {
         switch self {
@@ -14,6 +15,8 @@ public enum PicGlideError: LocalizedError {
         case .unsupportedFormat: "此格式无法保存，请另存为 PNG、JPEG 或 WebP。"
         case .readOnly: "文件或文件夹不可写，请选择其他位置另存。"
         case .externallyChanged: "原文件已被其他程序修改。请另存为，避免覆盖其他修改。"
+        case .sourceChanged: "源文件已更改或移走。已保留当前预览，请重新打开原图后再试。"
+        case .webPTooLarge: "WebP 的宽和高均不能超过 16,383 像素。请选择 PNG 或先裁剪图片。"
         case .multiFrame: "此文件包含多个画面，第一版仅编辑首帧。请另存为静态图片。"
         }
     }
@@ -24,6 +27,11 @@ public enum ImageFormat: String, CaseIterable, Sendable {
 
     public static let extensions: Set<String> = ["jpg", "jpeg", "png", "webp", "heic", "heif", "bmp", "tif", "tiff", "gif"]
     public static let exportFormats: [ImageFormat] = [.png, .jpeg, .webp]
+    public static let webPMaxDimension = 16_383
+
+    public func supportsOutput(_ size: CGSize) -> Bool {
+        self != .webp || max(size.width, size.height) <= CGFloat(Self.webPMaxDimension)
+    }
 
     public var title: String { self == .jpeg ? "JPEG" : rawValue.uppercased() }
     public var fileExtension: String { self == .jpeg ? "jpg" : rawValue }
@@ -91,6 +99,13 @@ public struct ImageMetadata: Sendable {
 }
 
 public enum ImageCodec {
+    public static func decode(_ url: URL, maxDimension: Int, matching expected: FileFingerprint) throws -> CGImage {
+        guard (try? FileFingerprint.read(url)) == expected else { throw PicGlideError.sourceChanged }
+        let image = try decode(url, maxDimension: maxDimension)
+        guard (try? FileFingerprint.read(url)) == expected else { throw PicGlideError.sourceChanged }
+        return image
+    }
+
     static func primaryFrameIndex(_ source: CGImageSource) -> Int {
         let index = CGImageSourceGetPrimaryImageIndex(source)
         return index >= 0 && index < CGImageSourceGetCount(source) ? index : 0
@@ -132,7 +147,7 @@ public enum ImageCodec {
     }
 
     private static func encodeWebP(_ image: CGImage) throws -> Data {
-        guard image.width <= 16383, image.height <= 16383 else { throw PicGlideError.encodingFailed }
+        guard max(image.width, image.height) <= ImageFormat.webPMaxDimension else { throw PicGlideError.webPTooLarge }
         let context = try ImageRenderer.context(width: image.width, height: image.height)
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         guard let buffer = context.data else { throw PicGlideError.encodingFailed }

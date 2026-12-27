@@ -6,6 +6,7 @@ import ServiceManagement
 final class CaptureShortcuts: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let loginItem = NSMenuItem()
+    private let accessItem = NSMenuItem()
     private var registrations: [EventHotKeyRef] = []
     private var handler: EventHandlerRef?
     private var escapeRegistration: EventHotKeyRef?
@@ -38,7 +39,8 @@ final class CaptureShortcuts: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         _ = add("打开主窗口", #selector(show))
         loginItem.target = self; loginItem.action = #selector(toggleLogin); menu.addItem(loginItem)
-        if !AXIsProcessTrusted() { _ = add("授权识别界面控件…", #selector(requestAccess)) }
+        accessItem.target = self
+        menu.addItem(accessItem)
         menu.addItem(.separator())
         _ = add("退出 PicGlide", #selector(quit))
         item.menu = menu
@@ -85,7 +87,13 @@ final class CaptureShortcuts: NSObject, NSMenuDelegate {
         let pending = service.status == .requiresApproval
         loginItem.title = pending ? "开机启动（前往系统设置批准…）" : "开机启动"
         loginItem.state = pending ? .mixed : service.status == .enabled ? .on : .off
-        menu.item(withTitle: "授权识别界面控件…")?.isHidden = AXIsProcessTrusted()
+        Self.updateAccessItem(accessItem, trusted: AXIsProcessTrusted())
+    }
+
+    static func updateAccessItem(_ item: NSMenuItem, trusted: Bool) {
+        item.title = "授权控件识别与自动滚动…"
+        item.action = #selector(requestAccess)
+        item.isHidden = trusted
     }
     @objc private func screenshot() { delegate.startCapture(scrolling: false) }
     @objc private func scrollshot() { delegate.startCapture(scrolling: true) }

@@ -26,11 +26,16 @@ for y in stride(from: 0, to: 800, by: 16) {
     for x in stride(from: 0, to: 1000, by: 16) { context.fill(CGRect(x: x, y: y, width: 4, height: 4)) }
 }
 let image = context.makeImage()!
-func save(_ name: String, _ type: String, count: Int = 1, orientation: Int = 1) {
+func save(_ name: String, _ type: String, count: Int = 1, orientation: Int = 1, frame: CGImage = image) {
     let destination = CGImageDestinationCreateWithURL(root.appendingPathComponent(name) as CFURL, type as CFString, count, nil)!
-    for _ in 0..<count { CGImageDestinationAddImage(destination, image, [kCGImagePropertyOrientation: orientation] as CFDictionary) }
+    for _ in 0..<count { CGImageDestinationAddImage(destination, frame, [kCGImagePropertyOrientation: orientation] as CFDictionary) }
     precondition(CGImageDestinationFinalize(destination))
 }
+let tall = CGContext(data: nil, width: 8, height: 16384, bitsPerComponent: 8, bytesPerRow: 32,
+    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+tall.setFillColor(gray: 1, alpha: 1)
+tall.fill(CGRect(x: 0, y: 0, width: 8, height: 16384))
+save("tall.png", "public.png", frame: tall.makeImage()!)
 save("源图.png", "public.png")
 save("rotated.jpg", "public.jpeg", orientation: 6)
 save("animation.gif", "com.compuserve.gif", count: 2)
@@ -57,7 +62,19 @@ def job(name, operations, target=None, source=None):
 capabilities = invoke("capabilities")["result"]
 assert capabilities["overwrite"] is False
 assert capabilities["defaults"]["diameter"] == 50
+assert capabilities["outputLimits"]["webp"] == {"maxDimension": 16383, "afterCrop": True}
 checks.append("Machine-readable capabilities and parameter defaults")
+
+tall = output / "tall.png"
+oversize = invoke("edit", "--request", "-", request=job("tall.webp", [], source=tall), expected=2)
+assert oversize["error"]["code"] == "unsupported_output" and "PNG" in oversize["error"]["message"]
+assert not (output / "tall.webp").exists()
+crop = [{"type": "crop", "x": 0, "y": 1, "width": 8, "height": 16383}]
+invoke("edit", "--request", "-", request=job("cropped.webp", crop, source=tall))
+assert invoke("inspect", str(output / "cropped.webp"))["result"]["pixelHeight"] == 16383
+invoke("edit", "--request", "-", request=job("full.png", [], source=tall))
+assert invoke("inspect", str(output / "full.png"))["result"]["pixelHeight"] == 16384
+checks.append("WebP limit applied after crop, explicit full-size PNG fallback")
 info = invoke("inspect", str(input_path))["result"]
 assert (info["pixelWidth"], info["pixelHeight"]) == (1000, 800)
 rotated = invoke("inspect", str(output / "rotated.jpg"))["result"]

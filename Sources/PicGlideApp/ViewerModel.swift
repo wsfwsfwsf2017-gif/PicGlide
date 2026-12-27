@@ -67,7 +67,10 @@ final class ViewerModel {
     @ObservationIgnored weak var canvas: CanvasView?
     @ObservationIgnored weak var toolbarCursorRegion: CursorRegionView?
 
-    private let loader = ImageLoader()
+    @ObservationIgnored private var loader = ImageLoader()
+    @ObservationIgnored private var folderObservation: FolderObservation?
+    private var folderTask: Task<Void, Never>?
+    private var errorTask: Task<Void, Never>?
     private var source: CGImage?
     private var fingerprint: FileFingerprint?
     private var saveFormat: ImageFormat?
@@ -87,7 +90,7 @@ final class ViewerModel {
     var isUntitled: Bool { frame != nil && currentURL == nil }
     var documentName: String { currentURL?.lastPathComponent ?? "未命名" }
     var isDirty: Bool { isUntitled || history.isDirty || hasTextChanges }
-    var isBusy: Bool { isSaving || isPreparingEdit || isCreatingCanvas || isFilling || isShowingPanel }
+    var isBusy: Bool { isLoading || isSaving || isPreparingEdit || isCreatingCanvas || isFilling || isShowingPanel }
     var needsLeaveConfirmation: Bool { isDirty || pendingCrop != nil }
     var canToggleEditing: Bool { frame != nil && !isBusy && !isDrawing && pendingMosaicCount == 0 && pendingCrop == nil }
     var canChooseTool: Bool { !isBusy && pendingCrop == nil }
@@ -156,17 +159,20 @@ final class ViewerModel {
     }
 
     func requestOpen(_ input: URL, fillWindow: Bool = true) {
-        guard !isBusy else { NSSound.beep(); return }
         let url = input.standardizedFileURL.resolvingSymlinksInPath()
         guard ImageFormat.supports(url) else { showError(PicGlideError.unsupportedFormat); return }
+        if isLoading {
+            loadTask?.cancel()
+            isLoading = false
+        }
+        guard !isBusy else { NSSound.beep(); return }
         confirmLeaving { [weak self] in self?.open(url, fillWindow: fillWindow) }
     }
 
     func navigate(_ offset: Int) {
-        guard !files.isEmpty, canNavigate else { return }
-        let next = index + offset
-        guard files.indices.contains(next) else { revealControls(); return }
-        requestOpen(files[next], fillWindow: false)
+        guard let currentURL, canNavigate else { return }
+        guard !needsLeaveConfirmation || files.indices.contains(index + offset) else { revealControls(); return }
+        confirmLeaving { [weak self] in self?.open(currentURL, fillWindow: false, offset: offset) }
     }
 
     func openPanel() {
@@ -179,39 +185,74 @@ final class ViewerModel {
         if panel.runModal() == .OK, let url = panel.url { requestOpen(url) }
     }
 
-    private func open(_ url: URL, fillWindow: Bool) {
-        loadTask?.cancel(); preloadTask?.cancel(); renderTask?.cancel(); resolutionTask?.cancel()
-        renderTask = nil; resolutionTask = nil; preloadTask = nil
-        generation = UUID(); imageID = UUID(); cancelGestureID = UUID()
+    private func observeFolder(of url: URL) {
+        let directory = url.deletingLastPathComponent()
+        guard folderObservation?.directory != directory else { return }
+        folderObservation = FolderObservation(directory) { [weak self] in
+            guard let self, let currentURL, currentURL.deletingLastPathComponent() == directory else { return }
+            refreshFolder(currentURL)
+        }
+    }
+
+    private func refreshFolder(_ url: URL, afterSave: Bool = false) {
+        folderTask?.cancel()
         let token = generation
-        currentURL = url; frame = nil; metadata = nil; source = nil; originalBounds = nil
-        savedFeedbackTask?.cancel(); savedFeedback = false
-        fingerprint = nil; history = EditHistory(); pendingCrop = nil
-        clearTextEditing()
-        editRevision = 0; frameRevision = 0
-        pendingMosaicCount = 0
-        isEditing = false; tool = .hand; isLoading = true; loadingError = nil
-        requestedDimension = 2048
+        folderTask = Task { [weak self, loader] in
+            if !afterSave { try? await Task.sleep(for: .milliseconds(120)) }
+            guard !Task.isCancelled else { return }
+            let listing = afterSave ? await loader.invalidate(url) : await loader.files(around: url, refreshing: true)
+            guard let self, !Task.isCancelled, generation == token, currentURL == url else { return }
+            files = listing
+        }
+    }
+
+    private func open(_ url: URL, fillWindow: Bool, offset: Int = 0) {
+        loadTask?.cancel(); preloadTask?.cancel(); errorTask?.cancel()
+        isLoading = true; loadingError = nil
         revealControls()
         loadTask = Task { [weak self, loader] in
             do {
-                let (metadata, frame, files) = try await loader.load(url)
-                guard let self, generation == token, !Task.isCancelled else { return }
+                let loaded = offset == 0 ? try await loader.load(url) : try await loader.neighbour(of: url, offset: offset)
+                guard let self, !Task.isCancelled else { return }
+                guard let (metadata, frame, files) = loaded else {
+                    isLoading = false; revealControls()
+                    return
+                }
+                // Don't abandon the previous document until a replacement has decoded.
+                renderTask?.cancel(); resolutionTask?.cancel(); folderTask?.cancel()
+                renderTask = nil; resolutionTask = nil; preloadTask = nil
+                generation = UUID(); imageID = UUID(); cancelGestureID = UUID()
+                currentURL = metadata.url; source = nil
+                savedFeedbackTask?.cancel(); savedFeedback = false
+                history = EditHistory(); pendingCrop = nil
+                editRevision = 0; frameRevision = 0
+                pendingMosaicCount = 0
+                isEditing = false; tool = .hand; requestedDimension = 2048
                 self.metadata = metadata; self.frame = frame; self.files = files
                 originalBounds = metadata.bounds
                 fingerprint = metadata.fingerprint
                 saveFormat = ImageFormat.from(type: metadata.typeIdentifier)
                 multiFrame = metadata.frameCount > 1
+                clearTextEditing()
                 isLoading = false
                 if fillWindow { window?.fillScreen() }
-                window?.title = url.lastPathComponent + " — PicGlide"
+                window?.title = metadata.url.lastPathComponent + " — PicGlide"
                 window?.isDocumentEdited = false
+                observeFolder(of: metadata.url)
                 let neighbours = [index - 1, index + 1].filter { files.indices.contains($0) }.map { files[$0] }
                 preloadTask = Task { await loader.preload(neighbours) }
                 revealControls()
             } catch {
-                guard let self, generation == token, !Task.isCancelled else { return }
-                isLoading = false; loadingError = error.localizedDescription
+                guard let self, !Task.isCancelled else { return }
+                isLoading = false
+                loadingError = offset == 0 ? "无法打开「\(url.lastPathComponent)」。\(error.localizedDescription)" : "这个方向没有可读的图片。"
+                if frame != nil {
+                    errorTask = Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(4))
+                        if !Task.isCancelled { self?.loadingError = nil }
+                    }
+                }
+                revealControls()
             }
         }
     }
@@ -235,10 +276,8 @@ final class ViewerModel {
         Task { [weak self] in
             do {
                 let image = try await Task.detached(priority: .userInitiated) {
-                    guard try FileFingerprint.read(url) == fingerprint else { throw PicGlideError.externallyChanged }
-                    let image = try ImageCodec.decode(url, maxDimension: Int(max(metadata.pixelSize.width, metadata.pixelSize.height)))
-                    guard try FileFingerprint.read(url) == fingerprint else { throw PicGlideError.externallyChanged }
-                    return image
+                    try ImageCodec.decode(url, maxDimension: Int(max(metadata.pixelSize.width, metadata.pixelSize.height)),
+                                          matching: fingerprint)
                 }.value
                 guard let self, generation == token else { return }
                 source = image; isPreparingEdit = false; isEditing = true; revealControls()
@@ -289,8 +328,16 @@ final class ViewerModel {
         }
     }
 
-    func closeDocument() {
+    private func releaseDocumentTasks() {
         loadTask?.cancel(); preloadTask?.cancel(); renderTask?.cancel(); resolutionTask?.cancel()
+        loadTask = nil; preloadTask = nil; renderTask = nil; resolutionTask = nil
+        folderTask?.cancel(); folderTask = nil; folderObservation = nil
+        errorTask?.cancel(); errorTask = nil
+        loader = ImageLoader()
+    }
+
+    func closeDocument() {
+        releaseDocumentTasks()
         hideTask?.cancel(); savedFeedbackTask?.cancel(); canvas?.cancelPendingMosaics()
         generation = UUID(); imageID = UUID(); cancelGestureID = UUID()
         clearTextEditing()
@@ -301,7 +348,7 @@ final class ViewerModel {
     }
 
     func useUntitledImage(_ base: RenderedImage, preview: RenderedImage? = nil, initialTool: EditTool = .hand) {
-        loadTask?.cancel(); preloadTask?.cancel(); renderTask?.cancel(); resolutionTask?.cancel()
+        releaseDocumentTasks()
         savedFeedbackTask?.cancel(); canvas?.cancelPendingMosaics()
         generation = UUID(); imageID = UUID(); cancelGestureID = UUID()
         source = base.image; originalBounds = base.bounds; frame = preview ?? base
@@ -588,11 +635,11 @@ final class ViewerModel {
     func updateZoom(scale: CGFloat, backingScale: CGFloat) {
         let percentage = Double(scale * backingScale * 100)
         if abs(zoomPercentage - percentage) > 0.001 { zoomPercentage = percentage }
-        guard let originalBounds, let frame else { return }
+        guard let originalBounds, frame != nil else { return }
         let originalMax = max(originalBounds.width, originalBounds.height)
         let wanted = min(Int(originalMax), max(2048, Int(ceil(originalMax * min(1, scale * backingScale)))))
-        let currentDimension = Int(CGFloat(max(frame.image.width, frame.image.height)) * originalMax / max(frame.bounds.width, frame.bounds.height))
-        guard wanted > max(requestedDimension, currentDimension) + 64 else { return }
+        // Avoid decoding on every wheel tick, but release oversized previews after zooming out.
+        guard wanted > requestedDimension + 64 || (requestedDimension > 2048 && wanted <= requestedDimension * 3 / 4) else { return }
         requestedDimension = wanted
         resolutionTask?.cancel()
         resolutionTask = Task { [weak self] in
@@ -605,12 +652,16 @@ final class ViewerModel {
     private func renderPreview(dimension: Int) {
         guard let originalBounds else { return }
         renderTask?.cancel()
-        let base = source, url = currentURL, operations = history.operations, token = generation, revision = editRevision
-        let task = Task.detached(priority: .userInitiated) {
+        let base = source, url = currentURL, expected = fingerprint
+        let operations = history.operations, token = generation, revision = editRevision
+        let task = Task.detached(priority: .userInitiated) { [loader] in
             try Task.checkCancellation()
             let image: CGImage
             if let base { image = base }
-            else if let url { image = try ImageCodec.decode(url, maxDimension: dimension) }
+            else if let url, let expected {
+                if dimension == 2048, let cached = await loader.preview(for: url, matching: expected) { return cached }
+                image = try ImageCodec.decode(url, maxDimension: dimension, matching: expected)
+            }
             else { throw PicGlideError.invalidImage }
             return try ImageRenderer.render(source: image, originalBounds: originalBounds,
                                              operations: operations, maxDimension: dimension, includeText: false)
@@ -622,8 +673,13 @@ final class ViewerModel {
                 guard let self, generation == token, revision >= frameRevision,
                       history.operations.starts(with: operations), !task.isCancelled else { return }
                 frame = rendered; frameRevision = revision
+                renderTask = nil
             } catch is CancellationError {} catch {
                 guard let self, generation == token, !task.isCancelled else { return }
+                renderTask = nil
+                if base == nil, let frame {
+                    requestedDimension = max(2048, frame.image.width, frame.image.height)
+                }
                 showError(error)
             }
         }
@@ -633,10 +689,12 @@ final class ViewerModel {
         guard let source, let originalBounds else { throw PicGlideError.invalidImage }
         let operations = history.operations
         let task = Task.detached(priority: .userInitiated) {
-            let frame = try ImageRenderer.render(source: source, originalBounds: originalBounds,
-                                                 operations: operations, maxDimension: 2048, includeText: false)
-            try Task.checkCancellation()
-            return try RenderedImage(image: ImageRenderer.mosaicImage(frame, blockSize: blockSize), bounds: frame.bounds)
+            try autoreleasepool {
+                let frame = try ImageRenderer.render(source: source, originalBounds: originalBounds,
+                                                     operations: operations, maxDimension: 2048, includeText: false)
+                try Task.checkCancellation()
+                return try RenderedImage(image: ImageRenderer.mosaicImage(frame, blockSize: blockSize), bounds: frame.bounds)
+            }
         }
         return try await withTaskCancellationHandler {
             try await task.value
@@ -644,7 +702,7 @@ final class ViewerModel {
     }
 
     func save(asCopy: Bool = false, completion: (@MainActor (Bool) -> Void)? = nil) {
-        guard !isBusy, frame != nil, originalBounds != nil else { completion?(false); return }
+        guard !isBusy, frame != nil, let originalBounds else { completion?(false); return }
         let url = currentURL
         guard pendingCrop == nil && !isDrawing && pendingMosaicCount == 0 else {
             let alert = NSAlert()
@@ -658,11 +716,17 @@ final class ViewerModel {
             showError(PicGlideError.multiFrame)
             save(asCopy: true, completion: completion); return
         }
+        let outputSize = history.bounds(in: originalBounds).size
         if asCopy || saveFormat == nil || url == nil {
             let panel = NSSavePanel()
             let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 160, height: 28), pullsDown: true)
             popup.addItem(withTitle: "保存格式")
             popup.addItems(withTitles: ImageFormat.exportFormats.map(\.title))
+            popup.autoenablesItems = false
+            for (index, format) in ImageFormat.exportFormats.enumerated() where !format.supportsOutput(outputSize) {
+                popup.item(at: index + 1)?.isEnabled = false
+                panel.message = PicGlideError.webPTooLarge.localizedDescription
+            }
             popup.item(at: 0)?.title = ImageFormat.png.title
             popup.selectItem(at: 1)
             popup.item(at: 1)?.state = .on
@@ -687,52 +751,68 @@ final class ViewerModel {
                 isShowingPanel = false; revealControls()
                 withExtendedLifetime(formatAction) {}
                 guard response == .OK, let selected = panel.url else { completion?(false); return }
-                let format = ImageFormat.exportFormats[popup.indexOfSelectedItem - 1]
+                let index = popup.indexOfSelectedItem - 1
+                guard ImageFormat.exportFormats.indices.contains(index) else { completion?(false); return }
+                let format = ImageFormat.exportFormats[index]
                 let destination = selected.deletingPathExtension().appendingPathExtension(format.fileExtension)
-                    .standardizedFileURL.resolvingSymlinksInPath()
-                // The save panel must confirm the actual path, including its extension.
-                if destination != selected, FileManager.default.fileExists(atPath: destination.path) {
-                    let alert = NSAlert(); alert.messageText = "替换现有文件？"
-                    alert.informativeText = destination.lastPathComponent
-                    alert.addButton(withTitle: "替换"); alert.addButton(withTitle: "取消")
-                    guard alert.runModal() == .alertFirstButtonReturn else { completion?(false); return }
-                }
-                writeImage(to: destination, format: format, completion: completion)
+                do {
+                    let target = try SaveTarget.confirmed(destination)
+                    // The system only confirmed the spelling and extension shown in the panel.
+                    if destination != selected, target.expected != nil {
+                        let alert = NSAlert(); alert.messageText = "替换现有文件？"
+                        alert.informativeText = destination.lastPathComponent
+                        alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "替换").hasDestructiveAction = true
+                        guard alert.runModal() == .alertSecondButtonReturn else { completion?(false); return }
+                    }
+                    writeImage(to: target, format: format, completion: completion)
+                } catch { showError(error); completion?(false) }
             }
             if let window { panel.beginSheetModal(for: window, completionHandler: finish) }
             else { panel.begin(completionHandler: finish) }
             return
         }
-        guard let url else { completion?(false); return }
-        writeImage(to: url, format: saveFormat ?? .png, completion: completion)
+        guard let url, let fingerprint, let saveFormat else { completion?(false); return }
+        writeImage(to: .original(url, fingerprint: fingerprint), format: saveFormat, completion: completion)
     }
 
-    private func writeImage(to destination: URL, format: ImageFormat, completion: (@MainActor (Bool) -> Void)?) {
-        guard !isBusy, canSaveCopy, let originalBounds else { completion?(false); return }
-        let url = currentURL
-        if destination == url && multiFrame {
-            showError(PicGlideError.multiFrame); completion?(false); return
+    func writeImage(to selection: SaveTarget, format: ImageFormat, completion: (@MainActor (Bool) -> Void)?) {
+        guard canSaveCopy, let originalBounds else { completion?(false); return }
+        guard format.supportsOutput(history.bounds(in: originalBounds).size) else {
+            showError(PicGlideError.webPTooLarge); completion?(false); return
         }
-        let expected = destination == url ? fingerprint : nil
-        let base = source, operations = history.operations, token = generation
-        let target = destination, selectedFormat = format
+        let url = currentURL, originalFingerprint = fingerprint
+        let target = selection.url
+        let destination: SaveTarget
+        if let url, let originalFingerprint,
+           target == url || selection.expected == originalFingerprint || target.resolvingSymlinksInPath() == url {
+            guard !multiFrame else { showError(PicGlideError.multiFrame); completion?(false); return }
+            destination = .original(target, fingerprint: originalFingerprint)
+        } else {
+            destination = selection
+        }
+        var fullSize = source
+        if fullSize == nil, let frame, frame.bounds == originalBounds,
+           frame.image.width == Int(originalBounds.width), frame.image.height == Int(originalBounds.height) {
+            fullSize = frame.image
+        }
+        let base = fullSize, operations = history.operations, token = generation
         isSaving = true; revealControls()
         savedFeedbackTask?.cancel(); savedFeedback = false
-        Task { [weak self, loader] in
+        Task { [weak self] in
             do {
                 let (savedFingerprint, original) = try await Task.detached(priority: .userInitiated) {
                     let original: CGImage
                     if let base { original = base }
-                    else if let url { original = try ImageCodec.decode(url,
-                        maxDimension: Int(max(originalBounds.width, originalBounds.height))) }
-                    else { throw PicGlideError.invalidImage }
+                    else if let url, let originalFingerprint {
+                        original = try ImageCodec.decode(url, maxDimension: Int(max(originalBounds.width, originalBounds.height)),
+                                                         matching: originalFingerprint)
+                    } else { throw PicGlideError.invalidImage }
                     let rendered = try ImageRenderer.render(source: original, originalBounds: originalBounds, operations: operations)
-                    let fingerprint = try ImageFiles.save(image: rendered.image, format: selectedFormat, to: target, expected: expected)
-                    return (fingerprint, original)
+                    return (try destination.save(image: rendered.image, format: format), original)
                 }.value
                 guard let self, generation == token else { completion?(false); return }
                 source = original; currentURL = target; fingerprint = savedFingerprint
-                saveFormat = selectedFormat; multiFrame = false
+                saveFormat = format; multiFrame = false
                 history.markSaved(); isSaving = false
                 savedFeedback = true
                 savedFeedbackTask = Task { [weak self] in
@@ -743,15 +823,15 @@ final class ViewerModel {
                 window?.isDocumentEdited = false
                 window?.title = target.lastPathComponent + " — PicGlide"
                 if target.deletingLastPathComponent() != url?.deletingLastPathComponent() {
-                    files = (try? await Task.detached {
-                        try ImageFiles.images(in: target.deletingLastPathComponent())
-                    }.value) ?? [target]
+                    files = [target]
                 }
                 if !files.contains(target) {
                     files.append(target)
                     files.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
                 }
-                await loader.invalidate(target)
+                // Finish any pending leave action now, never after a directory scan.
+                observeFolder(of: target)
+                refreshFolder(target, afterSave: true)
                 revealControls(); completion?(true)
             } catch {
                 guard let self, generation == token else { completion?(false); return }

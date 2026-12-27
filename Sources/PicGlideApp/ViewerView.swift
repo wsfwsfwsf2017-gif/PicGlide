@@ -42,6 +42,17 @@ struct ViewerView: View {
                 if model.frame != nil {
                     VStack(spacing: 0) {
                         header(showDimensions: geometry.size.width >= 800)
+                        if let error = model.loadingError, !model.isLoading {
+                            Text(error)
+                                .font(.system(size: 13))
+                                .lineLimit(3)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                                .frame(maxWidth: 400)
+                                .allowsHitTesting(false)
+                                .accessibilityIdentifier("file.openError")
+                        }
                         Spacer(minLength: 0)
                         if model.isEditing || model.controlsVisible {
                             controls
@@ -108,9 +119,8 @@ struct ViewerView: View {
         HStack(spacing: 12) {
             Spacer().frame(width: 58)
             HStack(spacing: 8) {
-                Text(model.documentName)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(1).truncationMode(.middle).layoutPriority(1)
+                DocumentName(name: model.documentName)
+                    .layoutPriority(1)
                 if showDimensions {
                     Text(model.dimensions).font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.secondary).fixedSize()
@@ -124,7 +134,6 @@ struct ViewerView: View {
                 }
             }
             .font(.system(size: 11)).frame(maxWidth: .infinity)
-            .allowsHitTesting(false)
             HStack(spacing: 6) {
                 Button(action: model.toggleEditing) {
                     Text("编辑")
@@ -172,7 +181,7 @@ struct ViewerView: View {
                     .accessibilityLabel(tool.title).accessibilityIdentifier("tool.\(tool.rawValue)")
                     .accessibilityAddTraits(model.tool == tool ? .isSelected : [])
                 }
-                ToolSettings(model: model)
+                ToolSettings(model: model, reserveSpace: true)
                 separator
                 iconButton(model.undoTitle, symbol: "arrow.uturn.backward", enabled: model.canUndo,
                            help: model.pendingCrop != nil ? "先确认裁剪" : model.canUndo ? "\(model.undoTitle)（⌘Z）" : "无法撤销", action: model.undo)
@@ -237,6 +246,51 @@ struct ViewerView: View {
             .buttonStyle(ClickableButtonStyle(help: help ?? title)).disabled(!enabled).accessibilityLabel(title)
     }
 }
+
+private struct DocumentName: View {
+    let name: String
+    @ToolOptionsState private var showingName = false
+
+    var body: some View {
+        Button { showingName.toggle() } label: {
+            Text(name)
+                .font(.system(size: 13, weight: .medium))
+                .lineLimit(1).truncationMode(.middle)
+                .padding(.vertical, 4).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable()
+        .onKeyPress(.return) { showingName = true; return .handled }
+        .background(CursorRegion(cursor: .pointingHand, help: name))
+        .accessibilityIdentifier("file.name")
+        .accessibilityHint("查看和复制完整文件名")
+        .popover(isPresented: $showingName, arrowEdge: .bottom) {
+            FileNameDetails(name: name) { showingName = false }
+        }
+        .onChange(of: name) { _, _ in showingName = false }
+    }
+}
+
+struct FileNameDetails: View {
+    let name: String
+    var pasteboard: NSPasteboard = .general
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(name).textSelection(.enabled)
+                .frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            Button("复制文件名") {
+                pasteboard.clearContents()
+                pasteboard.setString(name, forType: .string)
+                close()
+            }
+            .keyboardShortcut(.defaultAction)
+        }
+        .padding(12)
+    }
+}
+
 struct CropControls: View {
     static let size = NSSize(width: 280, height: 48)
     @Bindable var model: ViewerModel
@@ -274,16 +328,17 @@ struct CropControls: View {
 
 struct ToolSettings: View {
     @Bindable var model: ViewerModel
+    var reserveSpace = false
     @ToolOptionsState private var showsToolOptions = false
     private var showsColor: Bool { [.pencil, .rectangle, .fill, .text].contains(model.parameterTool) }
     private var hasToolOptions: Bool { [.pencil, .rectangle, .mosaic, .text].contains(model.parameterTool) }
 
     var body: some View {
         HStack(spacing: 4) {
-            if showsColor || hasToolOptions {
+            if reserveSpace || showsColor || hasToolOptions {
                 Divider().frame(height: 19)
-                if showsColor { colorControl }
-                if hasToolOptions { parameterControl }
+                if reserveSpace || showsColor { colorControl.disabled(!showsColor) }
+                if reserveSpace || hasToolOptions { parameterControl.disabled(!hasToolOptions) }
             }
         }
         .onChange(of: model.tool) { _, _ in showsToolOptions = false }
@@ -301,7 +356,7 @@ struct ToolSettings: View {
         SimpleColorPicker(color: NSColor(cgColor: model.parameterInk.cgColor) ?? .black,
             label: "\(model.parameterTool.title)颜色", onChange: model.setParameterColor, onClose: model.finishTextStyle)
             .frame(width: 44, height: 24)
-            .background(CursorRegion(cursor: .pointingHand, help: "颜色与透明度"))
+            .background(CursorRegion(cursor: .pointingHand, help: showsColor ? "颜色与透明度" : "当前工具无需颜色"))
     }
 
     private var parameterControl: some View {
@@ -309,7 +364,8 @@ struct ToolSettings: View {
             Image(systemName: "slider.horizontal.3")
                 .font(.system(size: 14, weight: .medium)).frame(width: 32, height: 32)
         }
-        .buttonStyle(ClickableButtonStyle(selected: showsToolOptions, help: "工具参数"))
+        .buttonStyle(ClickableButtonStyle(selected: showsToolOptions,
+            help: hasToolOptions ? "工具参数" : "当前工具无需参数"))
         .accessibilityLabel("工具参数").accessibilityIdentifier("tool.parameters")
         .popover(isPresented: $showsToolOptions, arrowEdge: .bottom) { toolOptions }
     }

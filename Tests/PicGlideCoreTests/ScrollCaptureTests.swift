@@ -43,3 +43,23 @@ private func pixels(_ image: CGImage) throws -> Data {
     #expect(try pixels(stitch.image()) == pixels(page(0)))
     #expect(throws: (any Error).self) { try ScrollStitcher(first: page(0), pixelLimit: 1) }
 }
+
+@Test func scrollRejectsNearRepeatingRowsWithoutOverlap() throws {
+    func stripedPage(_ offset: Int) throws -> CGImage {
+        let context = try ImageRenderer.context(width: 200, height: 120)
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 200, height: 120))
+        for row in 0..<120 {
+            let y = offset + row
+            context.setFillColor(red: CGFloat(y * 37 % 253) / 255,
+                                 green: CGFloat(y * 19 % 239) / 255, blue: 0, alpha: 1)
+            context.fill(CGRect(x: 80, y: 119 - row, width: 60, height: 1))
+        }
+        return try #require(context.makeImage())
+    }
+    var stitch = try ScrollStitcher(first: stripedPage(80))
+    #expect(try stitch.append(stripedPage(240)) == .mismatch)
+    #expect(stitch.height == 120)
+    #expect(try stitch.append(stripedPage(120)) == .appended)
+    #expect(stitch.height == 160)
+}

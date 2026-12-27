@@ -67,6 +67,9 @@ final class PaletteColorButton: NSButton, NSPopoverDelegate {
         (window as? NSPanel)?.worksWhenModal = true
         window?.makeFirstResponder(palette?.colorBoard)
     }
+    func popoverWillClose(_ notification: Notification) {
+        palette?.finishEditing()
+    }
     func popoverDidClose(_ notification: Notification) {
         if let previous = previousResponder as? NSView, previous.window === window {
             window?.makeFirstResponder(previous)
@@ -108,6 +111,8 @@ final class ColorPaletteController: NSViewController, NSTextFieldDelegate {
     private var hue: CGFloat = 0
     private var saturation: CGFloat = 0
     private var brightness: CGFloat = 0
+    private var editing: (field: NSTextField, original: NSColor)?
+    let rangeHint = NSTextField(labelWithString: "")
     private let onChange: (NSColor) -> Void
     var dismiss: (() -> Void)?
 
@@ -146,6 +151,10 @@ final class ColorPaletteController: NSViewController, NSTextFieldDelegate {
             let row = NSStackView(views: [label, field, unit]); row.spacing = 4
             fields.addArrangedSubview(row)
         }
+        rangeHint.font = .systemFont(ofSize: 11)
+        rangeHint.textColor = .systemRed
+        rangeHint.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        fields.addArrangedSubview(rangeHint)
         let stack = NSStackView(views: [board, fields]); stack.spacing = 12; stack.alignment = .centerY
         stack.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -168,7 +177,7 @@ final class ColorPaletteController: NSViewController, NSTextFieldDelegate {
         colorBoard.update(hue: hue, saturation: s, brightness: v)
         hueBand.update(hue: hue, saturation: s, brightness: v)
         let values = componentValues
-        for (index, field) in numberFields.enumerated() where field.currentEditor() == nil {
+        for (index, field) in numberFields.enumerated() where field.currentEditor() == nil && editing?.field !== field {
             field.stringValue = String(values[index])
         }
     }
@@ -177,46 +186,72 @@ final class ColorPaletteController: NSViewController, NSTextFieldDelegate {
             .map { Int($0.rounded()) }
     }
     private func select(saturation: CGFloat, brightness: CGFloat) {
+        rangeHint.stringValue = ""
         let rgb = paletteRGB(hue: hue, saturation: saturation, brightness: brightness, alpha: color.alphaComponent)
         publish(NSColor(srgbRed: (rgb.redComponent * 255).rounded() / 255,
             green: (rgb.greenComponent * 255).rounded() / 255,
             blue: (rgb.blueComponent * 255).rounded() / 255, alpha: color.alphaComponent))
     }
     private func publish(_ selected: NSColor) { refresh(selected); onChange(selected) }
-    @discardableResult private func commit(_ field: NSTextField) -> Bool {
+    func controlTextDidBeginEditing(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField else { return }
+        editing = (field, color)
+        rangeHint.stringValue = ""
+    }
+
+    @discardableResult private func preview(_ field: NSTextField) -> Bool {
         guard let value = Int(field.stringValue.trimmingCharacters(in: .whitespaces)),
-              (0...(field.tag == 3 ? 100 : 255)).contains(value) else { return false }
+              (0...(field.tag == 3 ? 100 : 255)).contains(value) else {
+            rangeHint.stringValue = field.tag == 3 ? "透明度 0–100%" : "RGB 0–255"
+            if let editing, editing.field === field { publish(editing.original) }
+            return false
+        }
+        rangeHint.stringValue = ""
         var values = componentValues; values[field.tag] = value
         publish(NSColor(srgbRed: CGFloat(values[0]) / 255, green: CGFloat(values[1]) / 255,
             blue: CGFloat(values[2]) / 255, alpha: CGFloat(values[3]) / 100))
         return true
     }
     func controlTextDidChange(_ notification: Notification) {
-        if let field = notification.object as? NSTextField { commit(field) }
+        if let field = notification.object as? NSTextField { preview(field) }
     }
     func controlTextDidEndEditing(_ notification: Notification) {
-        guard let field = notification.object as? NSTextField else { return }
-        if !commit(field) { NSSound.beep() }
-        field.stringValue = String(componentValues[field.tag])
+        finishEditing()
+    }
+    func finishEditing() {
+        guard let editing else { return }
+        preview(editing.field)
+        editing.field.stringValue = String(componentValues[editing.field.tag])
+        self.editing = nil
     }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard let field = control as? NSTextField else { return false }
         switch selector {
         case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)):
+            if editing?.field !== field { editing = (field, color) }
             let delta = selector == #selector(NSResponder.moveUp(_:)) ? 1 : -1
             let limit = field.tag == 3 ? 100 : 255
             let current = min(limit, max(0, Int(field.stringValue) ?? componentValues[field.tag]))
             field.stringValue = String(min(limit, max(0, current + delta)))
-            commit(field); field.selectText(nil); return true
+            preview(field); field.selectText(nil); return true
         case #selector(NSResponder.insertNewline(_:)):
-            if commit(field) { dismiss?() } else { NSSound.beep() }
+            if preview(field) { dismiss?() }
+            else { field.stringValue = String(componentValues[field.tag]); field.selectText(nil) }
             return true
         case #selector(NSResponder.cancelOperation(_:)):
-            field.stringValue = String(componentValues[field.tag]); dismiss?(); return true
+            cancelOperation(nil); return true
         default: return false
         }
     }
-    override func cancelOperation(_ sender: Any?) { dismiss?() }
+    override func cancelOperation(_ sender: Any?) {
+        if let editing {
+            publish(editing.original)
+            editing.field.stringValue = String(componentValues[editing.field.tag])
+            self.editing = nil
+        }
+        rangeHint.stringValue = ""
+        dismiss?()
+    }
 }
 
 @MainActor

@@ -35,6 +35,14 @@ public struct CanvasSize: Equatable, Sendable {
 }
 
 extension ImageRenderer {
+    // All rectangular selections share one opaque mask, scaled to their own bounds.
+    static let solidFillMask: CGImage? = {
+        guard let mask = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 1,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        mask.data?.storeBytes(of: UInt8.max, as: UInt8.self)
+        return mask.makeImage()
+    }()
+
     public static func fillMask(in frame: RenderedImage, at point: CGPoint, ink: Ink) throws -> RenderedImage? {
         guard point.x.isFinite, point.y.isFinite, frame.bounds.contains(point), valid(ink),
               frame.bounds.width == CGFloat(frame.image.width), frame.bounds.height == CGFloat(frame.image.height)
@@ -59,6 +67,7 @@ extension ImageRenderer {
             selected[index] == 0 && (0..<4).allSatisfy { abs(Int(pixels[index * 4 + $0]) - seed[$0]) <= 16 }
         }
         var stack = [start], minX = x, maxX = x, minY = y, maxY = y
+        var selectedCount = 0
         while let index = stack.popLast() {
             try Task.checkCancellation()
             guard matches(index) else { continue }
@@ -67,6 +76,7 @@ extension ImageRenderer {
             while left > 0 && matches(row * width + left - 1) { left -= 1 }
             while right + 1 < width && matches(row * width + right + 1) { right += 1 }
             for column in left...right { selected[row * width + column] = 255 }
+            selectedCount += right - left + 1
             minX = min(minX, left); maxX = max(maxX, right); minY = min(minY, row); maxY = max(maxY, row)
             for neighbor in [row - 1, row + 1] where neighbor >= 0 && neighbor < height {
                 var column = left
@@ -80,6 +90,11 @@ extension ImageRenderer {
         }
         try Task.checkCancellation()
         let maskWidth = maxX - minX + 1, maskHeight = maxY - minY + 1
+        let bounds = CGRect(x: frame.bounds.minX + CGFloat(minX), y: frame.bounds.minY + CGFloat(minY),
+                            width: CGFloat(maskWidth), height: CGFloat(maskHeight))
+        if selectedCount == maskWidth * maskHeight, let solidFillMask {
+            return RenderedImage(image: solidFillMask, bounds: bounds)
+        }
         guard let mask = CGContext(data: nil, width: maskWidth, height: maskHeight,
             bitsPerComponent: 8, bytesPerRow: maskWidth, space: CGColorSpaceCreateDeviceGray(),
             bitmapInfo: CGImageAlphaInfo.none.rawValue), let data = mask.data else { throw PicGlideError.invalidImage }
@@ -88,8 +103,7 @@ extension ImageRenderer {
             output.advanced(by: row * mask.bytesPerRow).update(from: selected.advanced(by: (row + minY) * width + minX), count: maskWidth)
         }
         guard let image = mask.makeImage() else { throw PicGlideError.invalidImage }
-        return RenderedImage(image: image, bounds: CGRect(x: frame.bounds.minX + CGFloat(minX),
-            y: frame.bounds.minY + CGFloat(minY), width: CGFloat(maskWidth), height: CGFloat(maskHeight)))
+        return RenderedImage(image: image, bounds: bounds)
     }
 
     public static func textBounds(_ text: String, at point: CGPoint, within bounds: CGRect,

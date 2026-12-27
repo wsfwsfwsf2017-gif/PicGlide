@@ -68,11 +68,33 @@ private func drawingImage(width: Int, height: Int, pixels: [UInt8]) throws -> CG
     let rectangle = EditOperation.rectangle(CGRect(x: 20, y: 10, width: 50, height: 50), ink: black, width: 4)
     let framed = try ImageRenderer.render(source: source, originalBounds: size.bounds, operations: [rectangle])
     let mask = try #require(try ImageRenderer.fillMask(in: framed, at: CGPoint(x: 30, y: 20), ink: red))
+    #expect(mask.image.width == 1 && mask.image.height == 1)
     let result = try ImageRenderer.render(source: source, originalBounds: size.bounds, operations: [rectangle, .fill(mask: mask, ink: red)])
     let bytes = try drawingPixels(result.image)
     #expect(Array(bytes[(20 * 100 + 30) * 4..<(20 * 100 + 30) * 4 + 4]) == [255, 0, 0, 255])
     #expect(Array(bytes[0..<4]) == [255, 255, 255, 255])
     #expect(try ImageRenderer.fillMask(in: result, at: CGPoint(x: 30, y: 20), ink: red) == nil)
+}
+
+@Test func hollowFillAndSubsequentStrokesKeepSeparateClippingAndCoordinates() throws {
+    let size = try CanvasSize(width: 80, height: 80), source = try size.makeImage()
+    let black = Ink(red: 0, green: 0, blue: 0), blue = Ink(red: 0, green: 0, blue: 1)
+    let border = EditOperation.rectangle(CGRect(x: 20, y: 20, width: 40, height: 40), ink: black, width: 4)
+    let framed = try ImageRenderer.render(source: source, originalBounds: size.bounds, operations: [border])
+    let mask = try #require(try ImageRenderer.fillMask(in: framed, at: .zero, ink: blue))
+    let operations: [EditOperation] = [border, .fill(mask: mask, ink: blue),
+        .pencil([CGPoint(x: 40, y: 40)], ink: black, width: 8),
+        .crop(CGRect(x: 10, y: 10, width: 60, height: 60)),
+        .pencil([CGPoint(x: 50, y: 50)], ink: black, width: 8)]
+    let rendered = try ImageRenderer.render(source: source, originalBounds: size.bounds, operations: operations)
+    let bytes = try drawingPixels(rendered.image)
+    func sample(_ p: Int) -> [UInt8] {
+        Array(bytes[((p * 60 + p) * 4)...].prefix(4))
+    }
+    #expect(sample(0) == [0, 0, 255, 255])
+    #expect(sample(20) == [255, 255, 255, 255])
+    #expect(sample(30) == [0, 0, 0, 255])
+    #expect(sample(40) == [0, 0, 0, 255])
 }
 
 @Test func fillRejectsPreviewAndOutOfBoundsCoordinates() throws {

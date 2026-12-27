@@ -4,6 +4,8 @@ import AppKit
 import ApplicationServices
 import PicGlideCore
 
+typealias ScrollFrameReader = @MainActor () async throws -> CGImage
+
 /// AppKit screen points are bottom-up; Quartz and captured pixels are top-down.
 @MainActor
 struct CaptureScreen {
@@ -71,7 +73,7 @@ struct CaptureScreen {
         return rect.offsetBy(dx: -quartzBounds.minX, dy: -quartzBounds.minY).intersection(bounds)
     }
 
-    func scrollSource(region: CGRect, excluding ids: Set<Int>) async throws -> (SCContentFilter, SCStreamConfiguration) {
+    func scrollSource(region: CGRect, excluding ids: Set<Int>) async throws -> ScrollFrameReader {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else { throw PicGlideError.invalidImage }
         let filter = SCContentFilter(display: display, excludingWindows: content.windows.filter { ids.contains(Int($0.windowID)) })
@@ -80,6 +82,6 @@ struct CaptureScreen {
         let rect = pixels(region)
         config.width = Int(rect.width); config.height = Int(rect.height)
         config.showsCursor = false
-        return (filter, config)
+        return { try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) }
     }
 }

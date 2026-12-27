@@ -58,7 +58,8 @@ picglide_bin='/Applications/PicGlide.app/Contents/MacOS/PicGlide'
 - 马赛克直径：8–512px；颗粒：4–64px。
 - 线宽：1–64px；透明度：0.05–1；颜色：`#RRGGBB`。
 - 空 `operations` 数组可用于格式转换。
-- 输出后缀支持 `.png`、`.jpg`、`.jpeg`、`.webp`。JPEG 质量为 95%，透明区域使用白底；WebP 无损并保留透明度。
+- 输出后缀支持 `.png`、`.jpg`、`.jpeg`、`.webp`。JPEG 质量为 95%，透明区域使用白底。WebP 无损并保留透明度。
+- WebP 的最终宽、高均不能超过 16,383 像素。可先裁剪，或指定 PNG 输出。通过 `capabilities` 的 `result.outputLimits.webp.maxDimension` 查询上限。超限返回 `unsupported_output` 和退出码 `2`，不会改用其他格式或创建文件。
 - GIF 等多帧输入按现有首帧策略处理，返回 `first_frame_only` 警告，输出静态图片。重新编码不保证保留原始元数据。
 
 ## 返回值与错误

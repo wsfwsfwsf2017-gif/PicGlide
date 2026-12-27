@@ -26,13 +26,19 @@ private final class CapturePanel: NSPanel {
 
 @MainActor @Observable
 final class CaptureSession {
+    enum ScrollPhase: Equatable {
+        case collecting, settling(copy: Bool), misaligned, interrupted, preview
+    }
+
+    typealias ScrollSource = @MainActor (CaptureScreen, CGRect, Set<Int>) async throws -> ScrollFrameReader
     let scrollOnSelection: Bool
     let model = ViewerModel()
     unowned let delegate: AppDelegate
     private(set) var selection: CaptureSelection?
     private let clipboard: NSPasteboard
+    private let scrollSource: ScrollSource
     private var panel: NSPanel?
-    private var controls: NSPanel?
+    private(set) var controls: NSPanel?
     private var scrollOutline: NSPanel?
     private var keys: Any?
     private var work: Task<Void, Never>?
@@ -42,12 +48,23 @@ final class CaptureSession {
     private(set) var thumbnail: NSImage?
     private(set) var message = ""
     private(set) var automatic = false
-    private(set) var finished = false
+    private(set) var phase = ScrollPhase.collecting
+    var finished: Bool { phase == .preview }
+    var settling: Bool {
+        if case .settling = phase { return true }
+        return false
+    }
+    var outputBlockReason: String? {
+        if model.pendingMosaicCount > 0 { return "马赛克处理中" }
+        return model.isDrawing ? "先结束绘制" : nil
+    }
     private var active = true
     private var actionInProgress = false
 
-    init(delegate: AppDelegate, scrolling: Bool, clipboard: NSPasteboard = .general) {
+    init(delegate: AppDelegate, scrolling: Bool, clipboard: NSPasteboard = .general,
+         scrollSource: @escaping ScrollSource = { try await $0.scrollSource(region: $1, excluding: $2) }) {
         self.delegate = delegate; scrollOnSelection = scrolling; self.clipboard = clipboard
+        self.scrollSource = scrollSource
     }
 
     func begin() {
@@ -99,7 +116,7 @@ final class CaptureSession {
         return p
     }
 
-    private func handleKey(_ e: NSEvent) -> Bool {
+    func handleKey(_ e: NSEvent) -> Bool {
         guard !actionInProgress, NSApp.modalWindow == nil,
               let w = e.window, w === panel || w === controls else { return false }
         let input = w.firstResponder is NSTextView
@@ -123,8 +140,9 @@ final class CaptureSession {
             return true
         }
         if !input && (e.keyCode == 36 || e.keyCode == 76) {
-            if stitcher != nil && !finished { finishScroll() }
-            else if selection?.hasSelection == true { copyResult() }
+            if stitcher != nil && !finished {
+                if phase == .collecting { finishScroll() }
+            } else if selection?.hasSelection == true { copyResult() }
             return true
         }
         return false
@@ -146,7 +164,7 @@ final class CaptureSession {
     private func resultImage() throws -> CGImage? {
         if let output { return output }
         guard stitcher == nil, let screen, let selection, selection.hasSelection,
-              !model.isDrawing, model.pendingMosaicCount == 0, model.finishTextDraft() else { return nil }
+              outputBlockReason == nil, model.finishTextDraft() else { return nil }
         let rect = screen.pixels(selection.region)
         guard let region = screen.source.cropping(to: rect) else { throw PicGlideError.invalidImage }
         return try ImageRenderer.render(source: region, originalBounds: rect, operations: model.history.operations).image
@@ -159,27 +177,32 @@ final class CaptureSession {
             clipboard.clearContents()
             guard clipboard.setData(png, forType: .png) else { throw PicGlideError.encodingFailed }
             cancel()
-        } catch { model.showError(error) }
+        } catch { showNotice(error.localizedDescription) }
     }
 
     func saveResult() {
+        guard !actionInProgress else { return }
+        actionInProgress = true
+        defer { actionInProgress = false }
         do {
-            guard !actionInProgress, let image = try resultImage() else { return }
-            actionInProgress = true; defer { actionInProgress = false }
+            guard let image = try resultImage() else { return }
             let dialog = NSSavePanel()
             dialog.allowedContentTypes = [.png]; dialog.nameFieldStringValue = finished ? "滚动截图.png" : "截图.png"
             let owner = controls ?? panel
             owner?.orderOut(nil)
-            defer { if active { owner?.makeKeyAndOrderFront(nil) } }
-            guard dialog.runModal() == .OK, let url = dialog.url else { return }
-            try ImageFiles.save(image: image, format: .png, to: url)
+            guard dialog.runModal() == .OK, let url = dialog.url else {
+                if active { owner?.makeKeyAndOrderFront(nil) }
+                return
+            }
+            let target = try SaveTarget.confirmed(url)
+            _ = try target.save(image: image, format: .png)
             cancel()
-        } catch { model.showError(error) }
+        } catch { showNotice(error.localizedDescription) }
     }
 
     func startScrolling() {
-        guard !actionInProgress, stitcher == nil, let screen, let selection, !model.isDrawing,
-              model.pendingMosaicCount == 0, model.finishTextDraft() else { return }
+        guard !actionInProgress, stitcher == nil, let screen, let selection,
+              outputBlockReason == nil, model.finishTextDraft() else { return }
         let local = selection.region
         let rect = screen.pixels(local)
         guard rect.height >= 16, rect.width >= 8, rect.width * rect.height <= CGFloat(ScrollStitcher.pixelLimit),
@@ -190,7 +213,7 @@ final class CaptureSession {
         do {
             stitcher = try ScrollStitcher(first: first)
             refreshThumbnail(first)
-        } catch { model.showError(error); return }
+        } catch { showNotice(error.localizedDescription); return }
         panel?.orderOut(nil)
         message = "在选区内向下滚动"
         let frame = screen.screen.frame
@@ -211,14 +234,10 @@ final class CaptureSession {
         let inset = ScrollControls.previewInset
         let previewHeight = min(150, ceil((width - 2 * inset) * rect.height / rect.width))
         let size = CGSize(width: width, height: previewHeight + 2 * inset + ScrollControls.footerHeight)
-        let right = frame.minX + local.maxX + 8
-        let left = frame.minX + local.minX - size.width - 8
-        let x = right + size.width <= frame.maxX ? right : max(frame.minX, left)
-        let y = min(frame.maxY-size.height, max(frame.minY, frame.maxY-local.minY-size.height))
-        let p = makePanel(CGRect(origin: CGPoint(x: x, y: y), size: size))
+        let p = makePanel(Self.controlsFrame(around: outlineFrame, in: screen.screen.visibleFrame, size: size))
         p.contentView = NSHostingView(rootView: ScrollControls(session: self, previewHeight: previewHeight))
         controls = p; p.orderFrontRegardless()
-        if first.height >= ScrollStitcher.pixelLimit / first.width { finishScroll(copyImmediately: false); return }
+        if first.height >= ScrollStitcher.pixelLimit / first.width { presentScroll(copyImmediately: false); return }
         if let shortcuts = delegate.shortcuts, !shortcuts.enableScrollEscape(for: self) {
             message = "Esc 不可用，点 × 可取消"
         }
@@ -226,60 +245,102 @@ final class CaptureSession {
         work = Task { [self] in
             do {
                 try Task.checkCancellation()
-                let (filter, config) = try await screen.scrollSource(region: local, excluding: ids)
+                let readFrame = try await scrollSource(screen, local, ids)
                 let center = CGPoint(x: local.midX, y: local.midY)
                 let target = screen.window(at: center)
                 let hitPoint = CGPoint(x: screen.screen.frame.minX + center.x, y: screen.screen.frame.maxY - center.y)
+                var finalSamples = 0
                 while !Task.isCancelled && active && !finished {
-                    let frame = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                    let requestedAfterFinish = settling
+                    let frame = try await readFrame()
                     try Task.checkCancellation()
                     guard active, !finished else { return }
-                    try receive(frame)
+                    let step = try receive(frame)
                     guard !finished else { return }
+                    // A capture already in flight at the click can predate the last wheel event.
+                    if requestedAfterFinish, case .settling(let copy) = phase {
+                        finalSamples += 1
+                        if finalSamples >= 2 && step == .duplicate {
+                            presentScroll(copyImmediately: copy)
+                            return
+                        }
+                        if finalSamples >= 10 {
+                            phase = .collecting
+                            message = "画面仍在变化，请停稳后再结束"
+                        }
+                    } else { finalSamples = 0 }
                     if automatic {
                         var hit = NSWindow.windowNumber(at: hitPoint, belowWindowWithWindowNumber: 0)
                         if hit == outline.windowNumber {
                             hit = NSWindow.windowNumber(at: hitPoint, belowWindowWithWindowNumber: hit)
                         }
-                        guard let target, hit == Int(target.windowID),
+                        guard AXIsProcessTrusted(), let target, hit == Int(target.windowID),
                               let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
                             wheelCount: 1, wheel1: -Int32(max(1, min(120, local.height/5))), wheel2: 0, wheel3: 0)
                         else { automatic = false; message = "请手动滚动"; continue }
                         event.location = CGPoint(x: screen.quartzBounds.minX + center.x, y: screen.quartzBounds.minY + center.y)
                         event.post(tap: .cghidEventTap)
                     }
-                    try await Task.sleep(for: .milliseconds(180))
+                    try await Task.sleep(for: .milliseconds(settling ? 100 : 180))
                 }
-            } catch is CancellationError {} catch {
-                guard active, !finished else { return }
-                automatic = false; message = "采集已停止，可保留已截内容。\(error.localizedDescription)"
+            } catch {
+                guard !Task.isCancelled, active, !finished else { return }
+                automatic = false; phase = .interrupted
+                message = "采集已停止，可复制已截内容"
             }
         }
     }
 
+    static func controlsFrame(around region: CGRect, in area: CGRect, size: CGSize) -> CGRect {
+        let gap: CGFloat = 8
+        let x = min(max(area.minX, region.maxX - size.width), area.maxX - size.width)
+        let y = min(max(area.minY, region.maxY - size.height), area.maxY - size.height)
+        let candidates = [
+            CGPoint(x: region.maxX + gap, y: y),
+            CGPoint(x: region.minX - size.width - gap, y: y),
+            CGPoint(x: x, y: region.minY - size.height - gap),
+            CGPoint(x: x, y: region.maxY + gap)
+        ]
+        for origin in candidates {
+            let frame = CGRect(origin: origin, size: size)
+            if area.contains(frame) { return frame }
+        }
+        return CGRect(origin: CGPoint(x: area.maxX - size.width, y: y), size: size)
+    }
+
     private var unchanged = 0
 
-    func receive(_ frame: CGImage) throws {
+    private func receive(_ frame: CGImage) throws -> ScrollStitcher.Step? {
         let step = try stitcher?.append(frame)
         switch step {
         case .appended:
-            unchanged = 0; message = "已拼接 \(stitcher?.height ?? 0) px"
+            if phase == .misaligned { phase = .collecting }
+            unchanged = 0
+            if !settling { message = "已拼接 \(stitcher?.height ?? 0) px" }
             refreshThumbnail(frame)
-        case .limit: finishScroll(copyImmediately: false); return
+        case .limit: presentScroll(copyImmediately: false)
         case .mismatch:
-            automatic = false; unchanged = 0; message = "请稍微向上回滚，重新对齐"
+            phase = .misaligned
+            automatic = false; unchanged = 0; message = "请稍微向上滚动，重新对齐"
         case .duplicate:
+            if phase == .misaligned {
+                phase = .collecting
+                message = "已对齐，可继续向下滚动"
+            }
             if automatic {
                 unchanged += 1
                 if unchanged >= 5 { automatic = false; message = "滚动已停止，可结束并复制" }
             } else { unchanged = 0 }
-        case nil: return
+        case nil: break
         }
+        return step
     }
 
-    func toggleAuto() {
-        if !automatic && !AXIsProcessTrusted() {
-            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    func toggleAuto(requestAccess: () -> Bool = {
+        AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    }) {
+        guard active, stitcher != nil, phase == .collecting else { return }
+        if !automatic && !requestAccess() {
             message = "自动滚动需辅助功能权限，仍可手动滚动"; return
         }
         automatic.toggle()
@@ -291,7 +352,18 @@ final class CaptureSession {
     }
 
     func finishScroll(copyImmediately: Bool = true) {
-        guard !finished, let stitcher, let screen, let selection else { return }
+        guard active, stitcher != nil, !finished, !settling else { return }
+        automatic = false
+        if phase == .misaligned || phase == .interrupted {
+            presentScroll(copyImmediately: copyImmediately)
+            return
+        }
+        phase = .settling(copy: copyImmediately)
+        message = "正在确认最后一屏…"
+    }
+
+    private func presentScroll(copyImmediately: Bool) {
+        guard active, !finished, let stitcher, let screen, let selection else { return }
         automatic = false
         do {
             let raw = try stitcher.image()
@@ -300,7 +372,7 @@ final class CaptureSession {
             // This also clips strokes that crossed the selection edge.
             output = try Self.annotatedFirstScreen(raw, rect: rect, operations: model.history.operations)
             delegate.shortcuts?.disableScrollEscape()
-            finished = true; work?.cancel(); self.stitcher = nil
+            phase = .preview; work?.cancel(); self.stitcher = nil
             scrollOutline?.orderOut(nil); scrollOutline = nil
             if copyImmediately {
                 copyResult()
@@ -317,7 +389,11 @@ final class CaptureSession {
                                          width: size.width, height: size.height), display: true)
                 controls.makeKeyAndOrderFront(nil)
             }
-        } catch { message = error.localizedDescription }
+        } catch {
+            phase = .interrupted
+            work?.cancel()
+            message = error.localizedDescription
+        }
     }
 
     static func annotatedFirstScreen(_ raw: CGImage, rect: CGRect, operations: [EditOperation]) throws -> CGImage {
@@ -345,12 +421,21 @@ final class CaptureSession {
 
     private func showNotice(_ text: String) {
         let alert = NSAlert(); alert.messageText = text
-        panel?.orderOut(nil); alert.runModal(); panel?.makeKeyAndOrderFront(nil)
+        let owner = controls ?? panel
+        owner?.orderOut(nil)
+        alert.runModal()
+        if active { owner?.makeKeyAndOrderFront(nil) }
     }
 }
 
+private typealias PreviewWidthState = SwiftUI.State<Bool>
+
 private struct ScrollControls: View {
     let session: CaptureSession
+    @PreviewWidthState private var fitWidth = true
+    private var copyTitle: String {
+        session.phase == .misaligned || session.phase == .interrupted ? "复制已截内容" : "结束并复制"
+    }
     static let previewInset: CGFloat = 4
     static let footerHeight: CGFloat = 68
     let previewHeight: CGFloat
@@ -359,8 +444,15 @@ private struct ScrollControls: View {
             if let thumbnail = session.thumbnail {
                 Group {
                     if session.finished {
-                        Image(nsImage: thumbnail).resizable().scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        if fitWidth {
+                            ScrollView(.vertical) {
+                                Image(nsImage: thumbnail).resizable().scaledToFit()
+                                    .frame(maxWidth: .infinity)
+                            }
+                        } else {
+                            Image(nsImage: thumbnail).resizable().scaledToFit()
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
                     } else {
                         GeometryReader { proxy in
                             Image(nsImage: thumbnail).resizable().interpolation(.high)
@@ -384,6 +476,12 @@ private struct ScrollControls: View {
                 HStack(spacing: 4) {
                     Text(session.message).font(.system(size: 12)).lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if session.finished {
+                        Picker("预览方式", selection: $fitWidth) {
+                            Text("适应宽度").tag(true)
+                            Text("全图").tag(false)
+                        }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                    }
                     Button(action: session.cancel) {
                         Image(systemName: "xmark").frame(width: 24, height: 24)
                     }.buttonStyle(ClickableButtonStyle(help: "取消（Esc）")).accessibilityLabel("取消")
@@ -395,15 +493,29 @@ private struct ScrollControls: View {
                         Button("继续编辑", action: session.editResult)
                     }
                 } else {
-                    HStack {
-                        Button(session.automatic ? "停止自动" : "自动向下", action: session.toggleAuto)
+                    HStack(spacing: 4) {
+                        if session.phase == .collecting || session.settling {
+                            Button(session.automatic ? "停止自动" : "自动向下") { session.toggleAuto() }
+                        }
                         Spacer(minLength: 4)
-                        Button("结束并复制") { session.finishScroll() }
-                            .buttonStyle(.borderedProminent)
-                            .contextMenu {
-                                Button("预览长图…") { session.finishScroll(copyImmediately: false) }
-                            }
+                        Button {
+                            session.finishScroll()
+                        } label: {
+                            Text(copyTitle).font(.system(size: 13, weight: .medium))
+                                .padding(.horizontal, 9).frame(height: 26).contentShape(Rectangle())
+                        }
+                        .buttonStyle(ClickableButtonStyle(prominent: true))
+                        .contextMenu {
+                            Button("预览长图…") { session.finishScroll(copyImmediately: false) }
+                        }
+                        Button { session.finishScroll(copyImmediately: false) } label: {
+                            Image(systemName: "chevron.down")
+                                .frame(width: 24, height: 24).contentShape(Rectangle())
+                        }
+                        .buttonStyle(ClickableButtonStyle(help: "预览长图"))
+                        .accessibilityLabel("预览长图")
                     }
+                    .disabled(session.settling)
                 }
             }
             .padding(.horizontal, 8)

@@ -138,10 +138,10 @@ private struct CaptureToolbar: View {
             ToolSettings(model: model)
             Divider().frame(height: 22)
             action("撤销", "arrow.uturn.backward", run: model.undo).disabled(!model.canUndo)
-            action("滚动截图", "scroll", run: session.startScrolling)
-            action("保存", "square.and.arrow.down", run: session.saveResult)
+            action("滚动截图", "scroll", disabledReason: session.outputBlockReason, run: session.startScrolling)
+            action("保存", "square.and.arrow.down", disabledReason: session.outputBlockReason, run: session.saveResult)
             action("取消", "xmark", run: session.cancel)
-            action("完成并复制", "checkmark", prominent: true, run: session.copyResult)
+            action("完成并复制", "checkmark", prominent: true, disabledReason: session.outputBlockReason, run: session.copyResult)
         }
         .padding(4)
         .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
@@ -149,12 +149,18 @@ private struct CaptureToolbar: View {
         .fixedSize().onChange(of: model.tool) { _, _ in DispatchQueue.main.async { session.selection?.positionBar() } }
     }
     private func action(_ name: String, _ symbol: String, selected: Bool = false,
-                        prominent: Bool = false, run: @escaping () -> Void) -> some View {
+                        prominent: Bool = false, disabledReason: String? = nil, run: @escaping () -> Void) -> some View {
         Button(action: run) {
-            Image(systemName: symbol).font(.system(size: 16, weight: .medium))
-                .frame(width: 38, height: 36).contentShape(Rectangle())
+            Group {
+                if prominent && model.pendingMosaicCount > 0 {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: symbol).font(.system(size: 16, weight: .medium))
+                }
+            }.frame(width: 38, height: 36).contentShape(Rectangle())
         }
-        .buttonStyle(ClickableButtonStyle(selected: selected, prominent: prominent, help: name))
+        .buttonStyle(ClickableButtonStyle(selected: selected, prominent: prominent, help: disabledReason ?? name))
+        .disabled(disabledReason != nil)
         .accessibilityLabel(name)
     }
 }

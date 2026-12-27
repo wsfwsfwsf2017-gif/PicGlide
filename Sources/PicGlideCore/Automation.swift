@@ -56,8 +56,12 @@ public struct AutomationRequest: Sendable {
         guard ImageFormat.supports(input) else { throw AutomationError("unsupported_input", "不支持此输入格式。") }
         guard input != output else { throw AutomationError("output_exists", "输出必须是新文件，不能覆盖源图。") }
         let metadata = try ImageMetadata.read(input)
-        let source = try ImageCodec.decode(input, maxDimension: Int(max(metadata.pixelSize.width, metadata.pixelSize.height)))
-        guard try FileFingerprint.read(input) == metadata.fingerprint else { throw PicGlideError.externallyChanged }
+        let finalSize = operations.last(where: { $0.cropSize != nil })?.cropSize ?? metadata.pixelSize
+        guard format.supportsOutput(finalSize) else {
+            throw AutomationError("unsupported_output", PicGlideError.webPTooLarge.localizedDescription)
+        }
+        let source = try ImageCodec.decode(input, maxDimension: Int(max(metadata.pixelSize.width, metadata.pixelSize.height)),
+                                           matching: metadata.fingerprint)
         var frame = RenderedImage(image: source, bounds: metadata.bounds)
         for (index, operation) in operations.enumerated() {
             do { frame = try operation.apply(to: frame) }
@@ -69,6 +73,7 @@ public struct AutomationRequest: Sendable {
 }
 
 public struct AutomationOperation: Sendable {
+    fileprivate var cropSize: CGSize? { type == "crop" ? rect.size : nil }
     private let type: String
     private let rect: CGRect
     private let points: [CGPoint]
